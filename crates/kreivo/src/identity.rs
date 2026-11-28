@@ -327,11 +327,12 @@ impl State {
         new: &DeviceKey,
     ) -> Result<SessionRequest> {
         let attestation = self.attestation(enrollment, new)?;
-        // `Pass.add_device` takes no filter and makes the device an admin
-        // device, which is what replaces one.
-        let add = self.sube.prepare_call(
-            &format!("{}/add_device", self.pass.pallet),
-            &DynValue::obj(&[("attestation", attestation.runtime_value())]),
+        let add = pass::workflow::prepare_add_device(
+            self.sube.metadata(),
+            &self.pass,
+            &attestation,
+            &DeviceFilter::Admin,
+            true,
         )?;
         let remove = pass::workflow::prepare_remove_device(
             self.sube.metadata(),

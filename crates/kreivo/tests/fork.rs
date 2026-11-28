@@ -559,6 +559,22 @@ async fn a_device_is_replaced_in_one_transaction() -> Outcome {
         .await?;
     let signature = old.sign(&request.message).await?;
     assert!(world.chain.open_session(request, signature).await.is_err());
+
+    // The new device is an admin device as the old one was: it is replaced
+    // in turn, which only an admin device authorizes.
+    let third = Device::new(11)?;
+    let enrollment = world.chain.enrollment(UserId::of("alice")).await?;
+    let signed = DeviceKey {
+        public: third.id(),
+        signature: third.sign(&enrollment.message).await?,
+    };
+    let request = world
+        .chain
+        .replacement_request(new.id(), enrollment, signed)
+        .await?;
+    let signature = new.sign(&request.message).await?;
+    succeeded(&world.chain.open_session(request, signature).await?)?;
+    login(&world, "alice", &third, 12).await?;
     Ok(())
 }
 
