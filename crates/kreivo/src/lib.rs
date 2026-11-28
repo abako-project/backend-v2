@@ -37,6 +37,7 @@ pub use identity::{
 #[cfg(feature = "fork")]
 pub use mock::{Mock, Origin, Reader};
 pub use protocol::AccountId32;
+pub use sube::{InvalidTransaction, ValidityError};
 use worker::{Job, State};
 
 /// Requests waiting for the chain thread. Senders wait when it is full.
@@ -60,15 +61,31 @@ pub enum Error {
     /// The request cannot be encoded for this runtime or breaks a local rule.
     #[error("invalid chain request: {0}")]
     Invalid(String),
-    /// The chain refused the transaction before including it.
-    #[error("transaction rejected: {0}")]
-    Rejected(String),
+    /// The chain refused the transaction before including it, or a
+    /// development operation failed.
+    #[error("transaction rejected: {reason}")]
+    Rejected {
+        /// The node's or the runtime's words, for a person to read.
+        reason: String,
+        /// Why the runtime refuses the transaction, when it says.
+        validity: Option<ValidityError>,
+    },
     /// The chain answered with something this crate does not understand.
     #[error("unexpected chain response: {0}")]
     Decode(String),
     /// A development operation was asked of a chain that is not a fork.
     #[error("not a fork")]
     NotAFork,
+}
+
+impl Error {
+    /// A rejection the runtime gave no validity error for.
+    pub(crate) fn rejected(reason: impl Into<String>) -> Self {
+        Self::Rejected {
+            reason: reason.into(),
+            validity: None,
+        }
+    }
 }
 
 /// Result of a chain request.
@@ -458,8 +475,8 @@ impl From<sube::Error> for Error {
             | sube::Error::MissingExtensionValue(_)
             | sube::Error::Signing(_) => Self::Invalid(error.to_string()),
             sube::Error::Decode(_) | sube::Error::BadMetadata => Self::Decode(error.to_string()),
-            sube::Error::OperationFailed(reason) if reason.starts_with("tx invalid") => {
-                Self::Rejected(reason)
+            sube::Error::TransactionInvalid { reason, validity } => {
+                Self::Rejected { reason, validity }
             }
             _ => Self::Unavailable(error.to_string()),
         }

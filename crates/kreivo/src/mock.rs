@@ -355,7 +355,7 @@ impl Reader<'_> {
             .borrow_mut()
             .call(head, "ContractsApi_call", &parameters)?;
         let (_, _, outcome) = decode_result(&output, |input| ExecReturnValue::decode(input))?;
-        let value = outcome.map_err(Error::Rejected)?;
+        let value = outcome.map_err(Error::rejected)?;
         Ok(crate::Returned {
             reverted: value.flags & REVERT != 0,
             data: value.data,
@@ -509,7 +509,7 @@ impl State {
         let uploaded = match output.split_first() {
             Some((0, mut value)) => <([u8; 32], u128)>::decode(&mut value)
                 .map_err(|error| Error::Decode(error.to_string()))?,
-            _ => return Err(Error::Rejected(format!("upload: {}", hex0x(&output)))),
+            _ => return Err(Error::rejected(format!("upload: {}", hex0x(&output)))),
         };
         fork.borrow_mut()
             .call_mut("ContractsApi_upload_code", &parameters)?;
@@ -544,9 +544,9 @@ impl State {
             .borrow_mut()
             .call(head, "ContractsApi_instantiate", &parameters)?;
         let (_, _, outcome) = decode_result(&output, |input| Instantiated::decode(input))?;
-        let created = outcome.map_err(|error| Error::Rejected(format!("instantiate: {error}")))?;
+        let created = outcome.map_err(|error| Error::rejected(format!("instantiate: {error}")))?;
         if created.result.flags & REVERT != 0 {
-            return Err(Error::Rejected(format!(
+            return Err(Error::rejected(format!(
                 "constructor reverted: {}",
                 hex0x(&created.result.data)
             )));
@@ -584,7 +584,7 @@ impl State {
         if !matches!(output.as_slice(), [0, 0, ..]) {
             let reason = dispatch_failure(self.sube.metadata(), &output)
                 .unwrap_or_else(|| hex0x(output.get(..output.len().min(48)).unwrap_or_default()));
-            return Err(Error::Rejected(format!("privileged call: {reason}")));
+            return Err(Error::rejected(format!("privileged call: {reason}")));
         }
         fork.borrow_mut()
             .call_mut("DryRunApi_dry_run_call", &parameters)?;

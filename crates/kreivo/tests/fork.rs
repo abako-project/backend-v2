@@ -12,7 +12,10 @@
 
 use std::error::Error;
 
-use kreivo::{Authority, Chain, DeviceKey, DryRun, Key, Origin, Receipt, UserId, Weight, message};
+use kreivo::{
+    Authority, Chain, DeviceKey, DryRun, InvalidTransaction, Key, Origin, Receipt, UserId,
+    ValidityError, Weight, message,
+};
 use parity_scale_codec::Decode;
 use protocol::provider_core::{
     CatalogEntryCore, MetadataCommitmentV1, RegisterWorkerCoreRequest, SkillRequestCore,
@@ -283,6 +286,17 @@ async fn worker(
     returned(&read)
 }
 
+/// Whether the chain refused the transaction and its runtime says `cause`.
+fn refused_for<T>(result: &kreivo::Result<T>, cause: InvalidTransaction) -> bool {
+    matches!(
+        result,
+        Err(kreivo::Error::Rejected {
+            validity: Some(ValidityError::Invalid(found)),
+            ..
+        }) if *found == cause
+    )
+}
+
 #[tokio::test]
 #[ignore = "needs KREIVO_FORK_SNAPSHOT"]
 async fn dev_operations_build_blocks_that_reads_see() -> Outcome {
@@ -341,7 +355,7 @@ async fn the_chain_verifies_devices() -> Outcome {
         .open_session(request, device.sign(b"something else").await?)
         .await;
     assert!(
-        matches!(forged, Err(kreivo::Error::Rejected(_))),
+        refused_for(&forged, InvalidTransaction::BadSigner),
         "{forged:?}"
     );
 
@@ -353,7 +367,7 @@ async fn the_chain_verifies_devices() -> Outcome {
     let input = message("set_worker_mode", protocol::WorkerMode::Worker);
     let refused = world.chain.call(stranger, world.dao, input, SMALL).await;
     assert!(
-        matches!(refused, Err(kreivo::Error::Rejected(_))),
+        matches!(refused, Err(kreivo::Error::Rejected { .. })),
         "{refused:?}"
     );
     Ok(())
@@ -595,7 +609,7 @@ async fn a_kept_session_lasts_until_it_is_ended() -> Outcome {
         )
         .await;
     assert!(
-        matches!(refused, Err(kreivo::Error::Rejected(_))),
+        matches!(refused, Err(kreivo::Error::Rejected { .. })),
         "{refused:?}"
     );
     Ok(())
@@ -730,7 +744,7 @@ async fn a_member_without_balance_pays_fees_from_its_community() -> Outcome {
     let signature = device.sign(&request.message).await?;
     let unpaid = world.chain.open_session(request, signature).await;
     assert!(
-        matches!(&unpaid, Err(kreivo::Error::Rejected(reason)) if reason.contains("Payment")),
+        refused_for(&unpaid, InvalidTransaction::Payment),
         "{unpaid:?}"
     );
 
@@ -748,7 +762,7 @@ async fn a_member_without_balance_pays_fees_from_its_community() -> Outcome {
     admit(key(11)?.account()).await?;
     let full = admit(key(12)?.account()).await;
     assert!(
-        matches!(&full, Err(kreivo::Error::Rejected(reason)) if reason.ends_with("Communities::CommunityAtCapacity")),
+        matches!(&full, Err(kreivo::Error::Rejected { reason, .. }) if reason.ends_with("Communities::CommunityAtCapacity")),
         "{full:?}"
     );
     let session = key(10)?;
@@ -839,7 +853,7 @@ async fn a_session_ends_after_its_relay_blocks() -> Outcome {
     world.chain.mock().advance(lifetime).await?;
     let expired = call(as_alice).await;
     assert!(
-        matches!(&expired, Err(kreivo::Error::Rejected(reason)) if reason.contains("Payment")),
+        refused_for(&expired, InvalidTransaction::Payment),
         "{expired:?}"
     );
 

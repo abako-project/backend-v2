@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kreivo::{Authority, Chain, DeviceKey, Key, Origin, UserId, Weight, message};
+use kreivo::{
+    Authority, Chain, DeviceKey, InvalidTransaction, Key, Origin, UserId, ValidityError, Weight,
+    message,
+};
 use protocol::provider_core::{
     CatalogEntryCore, CatalogReferenceV1, CoreSnapshot, SkillRoleCore, catalog_seed_v1,
 };
@@ -683,7 +686,9 @@ impl Provider {
             )
         };
         match add().await {
-            Err(kreivo::Error::Rejected(reason)) if reason.ends_with("::CommunityAtCapacity") => {
+            Err(kreivo::Error::Rejected { reason, .. })
+                if reason.ends_with("::CommunityAtCapacity") =>
+            {
                 self.issue_memberships(community).await?;
                 Ok(add().await?)
             }
@@ -984,7 +989,7 @@ impl Provider {
             Err(error) => {
                 let unopened = matches!(
                     error,
-                    Error::Provider(_) | Error::Chain(kreivo::Error::Rejected(_))
+                    Error::Provider(_) | Error::Chain(kreivo::Error::Rejected { .. })
                 );
                 (Some(error), unopened)
             }
@@ -1225,13 +1230,15 @@ impl Provider {
 /// new attempt answers; or something else is wrong.
 fn refused(error: kreivo::Error) -> Error {
     match error {
-        kreivo::Error::Rejected(reason)
-            if ["BadSigner", "Stale", "AncientBirthBlock"]
-                .iter()
-                .any(|cause| reason.contains(cause)) =>
-        {
-            Error::Provider(transport::Error::domain("invalid_credentials"))
-        }
+        kreivo::Error::Rejected {
+            validity:
+                Some(ValidityError::Invalid(
+                    InvalidTransaction::BadSigner
+                    | InvalidTransaction::Stale
+                    | InvalidTransaction::AncientBirthBlock,
+                )),
+            ..
+        } => Error::Provider(transport::Error::domain("invalid_credentials")),
         error => error.into(),
     }
 }

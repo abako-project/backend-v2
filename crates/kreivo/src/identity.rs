@@ -6,7 +6,6 @@
 //! in between, on the server, bound to whoever started it.
 
 use blake2::{Blake2b, Digest, digest::consts::U32};
-use parity_scale_codec::{Compact, Encode};
 use pass::key::SignatureType;
 use pass::webauthn::{AssertionResponse, AttestationResponse};
 use pass::workflow::{ChallengeRequest, DeviceAttestation};
@@ -196,30 +195,8 @@ impl State {
     ) -> Result<Receipt> {
         let register = self.register_call(enrollment, device)?;
         let fund = self.transfer_call(enrollment.account, funds)?;
-        let call = self.batch(vec![register.bytes, fund.bytes])?;
+        let call = self.sube.prepare_batch_all(&[register, fund])?;
         self.submit(&call, &registrar.signer()).await
-    }
-
-    /// `Utility.batch_all` of `calls`: all of them, or none.
-    fn batch(&self, calls: Vec<Vec<u8>>) -> Result<PreparedCall> {
-        // Its two index bytes come from an empty batch; the calls follow.
-        let empty = self.sube.prepare_call(
-            "utility/batch_all",
-            &DynValue::obj(&[("calls", DynValue::Seq(Vec::new()))]),
-        )?;
-        let Some(indices) = empty.bytes.get(..2) else {
-            return Err(Error::Decode("Utility.batch_all has no indices".into()));
-        };
-        let count = u32::try_from(calls.len())
-            .map_err(|_| Error::Invalid("too many calls in a batch".into()))?;
-        let mut bytes = indices.to_vec();
-        Compact(count).encode_to(&mut bytes);
-        bytes.extend(calls.into_iter().flatten());
-        Ok(PreparedCall {
-            pallet: empty.pallet,
-            call: empty.call,
-            bytes,
-        })
     }
 
     /// The attestation of the key device that signed `enrollment`.
@@ -361,7 +338,7 @@ impl State {
             &self.pass,
             DeviceId(old.into_bytes()),
         )?;
-        let batch = self.batch(vec![add.bytes, remove.bytes])?;
+        let batch = self.sube.prepare_batch_all(&[add, remove])?;
         self.device_request(SUBSTRATE_KEY, enrollment.user, old, new.public, batch)
             .await
     }
