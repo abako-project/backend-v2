@@ -215,7 +215,7 @@ impl State {
             device.public.as_bytes(),
             SignatureType::Sr25519,
             &device.signature,
-        ))
+        )?)
     }
 
     /// What a session key may call: contracts, and nothing else.
@@ -398,7 +398,7 @@ impl State {
         signature: [u8; 64],
     ) -> Result<Receipt> {
         let credential =
-            pass::key::credential(&request.pending.request, SignatureType::Sr25519, &signature);
+            pass::key::credential(&request.pending.request, SignatureType::Sr25519, &signature)?;
         self.submit_authorized(request, credential).await
     }
 
