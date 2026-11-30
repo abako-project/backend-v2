@@ -2660,7 +2660,7 @@ dependencies = [
 [[package]]
 name = "libwallet"
 version = "0.4.0"
-source = "git+https://github.com/virto-network/virto-sdk?rev=fd465f43bd9ebb605831fda63a53c28e8804206f#fd465f43bd9ebb605831fda63a53c28e8804206f"
+source = "git+https://github.com/virto-network/virto-sdk?rev=653082c4d3068c190906708af876693d4f5c1c19#653082c4d3068c190906708af876693d4f5c1c19"
 dependencies = [
  "arrayvec 0.7.8",
  "log",
@@ -3034,7 +3034,7 @@ dependencies = [
 [[package]]
 name = "pass"
 version = "0.1.0"
-source = "git+https://github.com/virto-network/virto-sdk?rev=fd465f43bd9ebb605831fda63a53c28e8804206f#fd465f43bd9ebb605831fda63a53c28e8804206f"
+source = "git+https://github.com/virto-network/virto-sdk?rev=653082c4d3068c190906708af876693d4f5c1c19#653082c4d3068c190906708af876693d4f5c1c19"
 dependencies = [
  "blake2 0.11.0",
  "hex",
@@ -3816,7 +3816,7 @@ dependencies = [
 [[package]]
 name = "scale-serialization"
 version = "1.2.0"
-source = "git+https://github.com/virto-network/virto-sdk?rev=fd465f43bd9ebb605831fda63a53c28e8804206f#fd465f43bd9ebb605831fda63a53c28e8804206f"
+source = "git+https://github.com/virto-network/virto-sdk?rev=653082c4d3068c190906708af876693d4f5c1c19#653082c4d3068c190906708af876693d4f5c1c19"
 dependencies = [
  "bytes",
  "scale-info",
@@ -4530,7 +4530,7 @@ dependencies = [
 [[package]]
 name = "sube"
 version = "1.0.0"
-source = "git+https://github.com/virto-network/virto-sdk?rev=fd465f43bd9ebb605831fda63a53c28e8804206f#fd465f43bd9ebb605831fda63a53c28e8804206f"
+source = "git+https://github.com/virto-network/virto-sdk?rev=653082c4d3068c190906708af876693d4f5c1c19#653082c4d3068c190906708af876693d4f5c1c19"
 dependencies = [
  "async-tungstenite",
  "blake2 0.11.0",
@@ -4549,7 +4549,7 @@ dependencies = [
 [[package]]
 name = "sube-fork"
 version = "0.1.0"
-source = "git+https://github.com/virto-network/virto-sdk?rev=fd465f43bd9ebb605831fda63a53c28e8804206f#fd465f43bd9ebb605831fda63a53c28e8804206f"
+source = "git+https://github.com/virto-network/virto-sdk?rev=653082c4d3068c190906708af876693d4f5c1c19#653082c4d3068c190906708af876693d4f5c1c19"
 dependencies = [
  "blake2 0.11.0",
  "hex",
