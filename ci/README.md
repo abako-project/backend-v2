@@ -47,27 +47,30 @@ The checks of the API on a fork need a snapshot of Kreivo, about 25 MB,
 which is not in the repository. Without one their tests are ignored, so
 `scripts/verify.sh app` does not run them. Continuous integration runs them in
 the `fork` job, on the snapshot attached to the release that `verify.yml`
-names, after checking its SHA-256. To run them locally:
+names, after checking its SHA-256. To run them locally, give the snapshot's
+path:
 
 ```sh
-export KREIVO_FORK_SNAPSHOT=/path/to/kreivo.snap
+gh release download kreivo-snapshot-41144847 --pattern kreivo-41144847.snap
+export KREIVO_FORK_SNAPSHOT=$PWD/kreivo-41144847.snap
 bash scripts/verify.sh fork
 ```
 
-`scripts/verify.sh fork` runs the fork tests of `kreivo`, `chain-provider` and
-`api`, then the end-to-end scenarios twice: as they are, and with
-`KREIVO_COMMUNITY=4242`, where every account is in a community whose usage
-subscription pays its fees.
-
-Use the pinned snapshot, or make one with the `fork_snapshot` example of
-[sube](https://github.com/virto-network/virto-sdk/tree/main/crates/sube). To
-change the pinned one, attach the new file to a release with a new tag that
-does not match `v*.*.*`, and change the tag, file name and digest in
-`verify.yml`.
-
+`scripts/verify.sh fork` brings a copy of the snapshot's clock to today with
+the `catch_up` example of `kreivo`, so that each fork it starts does not.
+Then it runs the fork tests of `kreivo`, `chain-provider` and `api`, and the
+end-to-end scenarios twice: as they are, and with `KREIVO_COMMUNITY=4242`,
+where every account is in a community whose usage subscription pays its fees.
 The checks build in release mode: the fork runs Kreivo's runtime in an
-interpreter. Each start of a fork brings its clock from the day of the
-snapshot to today, which takes about a minute with a week-old snapshot.
+interpreter.
+
+Catching up takes about 16 seconds per day of the snapshot's age, measured on
+a laptop. Replace the pinned snapshot after a runtime upgrade of Kreivo, and
+when catching up gets slow: about every two months. Make one with the
+`fork_snapshot` example of
+[sube](https://github.com/virto-network/virto-sdk/tree/main/crates/sube),
+attach it to a release with a new tag that does not match `v*.*.*`, and
+change the tag, file name and digest in `verify.yml`.
 
 ## Embedded contract provider
 
@@ -123,8 +126,8 @@ Their installation does not run those checks or establish coverage evidence.
 
 ## GitHub Actions and delivery
 
-[Verify](../.github/workflows/verify.yml) runs `scripts/verify.sh app` for pull
-requests and pushes to `master`. It is also the reusable verification job called
+[Verify](../.github/workflows/verify.yml) runs `scripts/verify.sh app` and, in
+its `fork` job, `scripts/verify.sh fork` for pull requests and pushes to `master`. It is also the reusable verification job called
 by [Release](../.github/workflows/release.yml). CI installs native PostgreSQL
 server tools and the same pinned Rust toolchain/target; it requires no agent
 bootstrap or model credentials. Third-party actions remain SHA-pinned, checkout

@@ -39,8 +39,8 @@ neither the wallet nor the provider:
 | Storage | The fork and the provider's records are saved beside PostgreSQL after every command and every account transaction that succeeds |
 
 It is a development mode: nothing is submitted to live Kreivo, accounts get
-their balance directly, and continuous integration does not run it, since no
-snapshot of Kreivo is pinned yet. The three services are still the default.
+their balance directly, and continuous integration runs it on a pinned
+snapshot of Kreivo. The three services are still the default.
 
 By default the API, wallet and provider are separate services. Both application
 contracts use ordinary ink storage; no custom paging helper or onchain URL parser
