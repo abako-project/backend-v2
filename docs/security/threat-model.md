@@ -1,13 +1,13 @@
 # System Threat Model
 
-The custody threat register is [the custodial signing threat model](https://github.com/abako-project/backend-v2/blob/1964a56d88bc31f652af7151841023c6aa53e896/specs/0001-custodial-wallet-signing/threat-model.md). This page summarizes the current system boundary.
+This page summarizes the current system boundary.
 
-Assets are wallet signing authority, encrypted seeds and master keys, login/session credentials, business state, simulated escrow, operation receipts and notification privacy.
+Assets are the derivation secret, session keys and passwords' device keys in the API's memory, passkeys, login/session credentials, business state, simulated escrow, operation receipts and notification privacy.
 
-The browser crosses the adapter session/CSRF/CORS boundary. The adapter reaches private bearer-authenticated custody/provider endpoints. Custody signs validated mock calls; the mock verifies signatures and domain permissions before committing state, replay metadata and events atomically.
+The browser crosses the API's session/CSRF/CORS boundary. The API signs each command with the account's session key, which the chain limits to `Contracts.call`; the chain verifies every device's credential, and the contracts check permissions before committing state and events. The fork runs in the API's process, with no network interface.
 
-Current controls include encrypted seeds with associated data, separate runtime secrets, bounded signing jobs, per-wallet ordering, idempotency, session revocation, recipient filtering and private Compose networking. These controls do not make a compromised host or trusted adapter harmless.
+Current controls include passwords derived into devices rather than stored, session keys limited to contract calls and ended after 15 minutes or a restart, per-account ordering, idempotency, session revocation, recipient filtering and private Compose networking. These controls do not make a compromised host or API harmless: the API holds every live session key and, while a request carries it, a password's device key.
 
-The POC accepts host-memory exposure and has no HSM integration, real blockchain execution, production TLS/workload identity, verified backup regime or key-rotation procedure. It must not hold real assets.
+The POC accepts host-memory exposure and has no live-chain execution, production TLS/workload identity, verified backup regime or key-management design. It must not hold real assets.
 
-TASK-005 is independently verified for the local mock-backed POC. The E2E runner checks bounded service logs, API responses, SSE and custody metrics for known secret markers; emitted traces are captured in service logs. HSM-backed rotation is a prerequisite for real value, not for POC acceptance; see [secrets](secrets.md). These checks are evidence for their named scenarios, not a completed production assessment.
+TASK-005 is independently verified for the local mock-backed POC. The end-to-end scenarios check the API's log, API responses and SSE for known secret markers. A key-management design is a prerequisite for real value, not for POC acceptance; see [secrets](secrets.md). These checks are evidence for their named scenarios, not a completed production assessment.

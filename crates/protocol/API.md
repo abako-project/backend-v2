@@ -22,20 +22,22 @@ Unconfigured values return 400; saved historical values remain readable.
 
 Operators may replace the bundled profile with `PLATFORM_CONFIG_PATH` and
 restart the adapter. The endpoint reads validated in-memory configuration,
-without custody, database or provider calls. Role terminology does not change
+without database or provider calls. Role terminology does not change
 authorization or matching. External-profile hints do not add new profile fields.
 
-## Internal endpoints
+## Internal interfaces
 
-All require `Authorization: Bearer <INTERNAL_SERVICE_TOKEN>` and stay outside the
-public reverse proxy. Ports: adapter 8080, custody 8081, provider 8082.
+The adapter's wallet and provider interfaces, which
+[chain-provider](../chain-provider/README.md) serves from the fork of Kreivo in
+the adapter's process. They are never public, and the gateway denies
+`/internal` paths.
 
-| Service | Endpoint | Request | Response |
+| Interface | Endpoint | Request | Response |
 |---|---|---|---|
-| Custody | POST /internal/wallets | ProvisionWalletRequest | WalletView |
-| Custody | GET /internal/system-wallet | — | WalletView, principalId=null |
-| Custody | POST /internal/signing-jobs | CreateSigningJobRequest | 202 SigningJobView |
-| Custody | GET /internal/signing-jobs/{operationId} | — | SigningJobView |
+| Wallet | POST /internal/wallets | ProvisionWalletRequest | WalletView |
+| Wallet | GET /internal/system-wallet | — | WalletView, principalId=null |
+| Wallet | POST /internal/signing-jobs | CreateSigningJobRequest | 202 SigningJobView |
+| Wallet | GET /internal/signing-jobs/{operationId} | — | SigningJobView |
 | Provider | GET /internal/info | — | ProviderInfo |
 | Provider | GET /internal/accounts/{account}/nonce | — | AccountNonce |
 | Provider | POST /internal/contracts/call | SignedContractCallV1 | OperationReceipt |
@@ -86,7 +88,7 @@ adapter, but clients needing retry safety should always supply one.
 | POST /api/catalog/skill-requests | CreateSkillRequest | Worker asks to add a skill; no qualification change |
 | GET /api/catalog/skill-requests/me | — | Own SkillRequestView[] |
 | GET /api/admin/catalog/skill-requests | — | Operator review list |
-| POST /api/admin/catalog/skill-requests/{requestId}/decision | `"Approve"` or `"Reject"` | DecideSkillRequest through system wallet |
+| POST /api/admin/catalog/skill-requests/{requestId}/decision | `"Approve"` or `"Reject"` | DecideSkillRequest from the operator's account |
 | POST /api/bramp/deposits | `{"amount":"10000"}` | CreateDeposit; pending mock request, no balance change |
 | GET /api/bramp/deposits/{depositId} | — | Own DepositView |
 | POST /api/admin/bramp/deposits/{depositId}/confirm | — | ConfirmDeposit; system credits fixed payment amount once |

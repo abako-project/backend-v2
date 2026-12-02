@@ -5,22 +5,23 @@ reserve team capacity, deliver milestones and settle payments. Deployments can
 choose DAO branding, currency display and terminology through `GET /api/platform`;
 the bundled profile is Digesta for software projects.
 
-Local development needs no parachain network. The contract provider runs the
-canonical ink! v5 contracts in one embedded runtime, using simulated assets and
-real signatures. It does not submit transactions to Kreivo. See
-[current capabilities and limits](docs/status.md).
+Local development needs no parachain network. The API runs the canonical ink!
+v5 contracts on an in-process fork of Kreivo, with the real Kreivo runtime,
+pallet-pass accounts and a simulated payment asset. It does not submit
+transactions to live Kreivo. See [current capabilities and limits](docs/status.md).
 
 ## Run
 
 Use Linux, Docker Compose 2.24.4 or newer, and a running Docker daemon. Images build
 their own toolchains. Follow the [Compose startup steps](infra/README.md#start) to
-generate private development secrets and start PostgreSQL, the backend and frontend.
+generate private development secrets and start PostgreSQL, the API on a fork of
+Kreivo and the frontend. They need a snapshot of Kreivo, about 25 MB.
 Open **http://localhost:8088**. The guide covers login, persistent data and shutdown.
 
 [Development accounts and seeding](docs/operations/local-development.md#local-development-accounts)
 provide disposable clients, coordinators and workers.
 [Walk through the marketplace](docs/marketplace.md) for the complete workflow.
-Keep existing state and secrets when updating an environment; see
+Keep a running environment's state and secrets together when updating it; see
 [environment compatibility](docs/project/digesta-rename.md).
 
 ## How it fits together
@@ -29,33 +30,32 @@ Keep existing state and secrets when updating an environment; see
 flowchart LR
     Browser[Frontend] --> Gateway[Nginx]
     Gateway --> Adapter[api: REST and SSE]
-    Adapter --> Wallet[wallet: signing]
-    Adapter --> Provider[provider: core rules]
     Adapter --> PG[(PostgreSQL)]
-    Wallet --> Keys[(Wallet SQLite)]
-    Provider --> State[(Provider state)]
+    Adapter --> Fork[fork of Kreivo: contracts]
+    Fork --> State[(Fork state)]
 ```
 
-The adapter owns identity, content, task progress and notifications. The wallet
-owns keys. The provider owns enforceable facts: permissions, exact money, capacity,
-lifecycle, task IDs and assignees. Services use private HTTP interfaces and own
-their stores. Frontends only use the adapter. Read [the architecture](docs/architecture.md)
-for transaction, content, notification and recovery boundaries.
+The API owns identity, content, task progress and notifications in PostgreSQL.
+The contracts on the fork own enforceable facts: permissions, exact money,
+capacity, lifecycle, task IDs and assignees. Users are pallet-pass accounts; the
+API keeps a session key per account, in memory. Frontends only use the API. Read
+[the architecture](docs/architecture.md) for transaction, content, notification
+and recovery boundaries.
 
 | Path | What to read |
 |---|---|
 | [api](services/api/README.md) | Public API, identity, content and operation reconciliation |
-| [wallet](services/wallet/README.md) | Custodial keys and durable signing jobs |
 | [protocol](crates/protocol/README.md) | API types, signed commands and validated values |
-| [contract-provider](services/contract-provider/README.md) | Embedded WASM provider, pinned contracts and runtime tests |
+| [chain-provider](crates/chain-provider/README.md) | The contracts on a fork of Kreivo, in the API's process |
+| [kreivo](crates/kreivo/README.md) | Kreivo client: contract calls, pass accounts, sessions and the fork |
+| [bundles](bundles/README.md) | The pinned Dao and Project contract bundles |
 | [example-web](apps/example-web/README.md) | Independent example frontend |
 | [bloque](crates/bloque-rs/README.md) | Standalone unofficial Bloque client; not an active backend integration |
 | `infra/` | Compose, images, gateway and preview deployment tooling |
 
-The [contract-provider guide](services/contract-provider/README.md) explains how to build,
-run and verify WASM execution. Its [canonical source](https://github.com/abako-dev/contracts/tree/review/ink-v5-runtime)
-contains Dao, Calendar and Project. The SDK remains isolated from normal
-application builds while its promotion gates are open.
+The contracts' [source](https://github.com/abako-dev/contracts) contains Dao,
+Calendar and Project; [bundles](bundles/README.md) names the commit and how to
+rebuild them.
 
 ## Integrate a frontend
 
@@ -68,7 +68,7 @@ Sessions use an HttpOnly cookie. Authenticated mutations require `X-CSRF-Token`;
 retryable operations use `Idempotency-Key`. Business writes return an operation
 reference. Poll it and require exactly one confirmed result, `receipt` or
 `taskResult`, before showing completion. SSE notifications do not mark themselves
-read. Wallet and provider endpoints are internal.
+read.
 
 ## Verify and review
 
@@ -80,9 +80,10 @@ bash scripts/install-dev-tools.sh
 bash scripts/verify.sh app
 ```
 
-This runs Rust checks/tests, frontend WASM verification and real-service API E2E
-against disposable PostgreSQL. The [verification guide](ci/README.md) also covers
-contract execution, dependency policy, containers and browser limits. Use on-disk
+This runs Rust checks/tests and frontend WASM verification against disposable
+PostgreSQL. The [verification guide](ci/README.md) also covers the checks on a
+fork of Kreivo and the end-to-end scenarios, dependency policy, containers and
+browser limits. Use on-disk
 `TMPDIR` and Cargo output directories when `/tmp` is RAM-backed.
 
 Features and their requirements are planned in [GitHub issues](https://github.com/abako-project/backend-v2/issues); the repository documents what the code does.

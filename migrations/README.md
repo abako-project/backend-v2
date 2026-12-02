@@ -1,11 +1,10 @@
 # Database schemas
 
 The API owns PostgreSQL tables initialized by `services/api/schema.sql`.
-The wallet owns SQLite migrations in `services/wallet/migrations`.
-The contract provider owns its SQLite checkpoint schema; runtime state and the
-operation shell commit together. There are no cross-service foreign keys.
+The fork of Kreivo and the chain provider's records are files in the API's
+data directory (see [chain-provider](../crates/chain-provider/README.md)).
 
-Fresh development installations initialize matching API, wallet and provider
+Fresh development installations initialize matching PostgreSQL and fork
 state. Existing incompatible stores fail startup; no historical converter or
-silent reset is provided. Backups must preserve all three stores and their secrets;
-see [recovery](../docs/operations/disaster-recovery.md).
+silent reset is provided. Backups must preserve both stores and the derivation
+secret; see [recovery](../docs/operations/disaster-recovery.md).

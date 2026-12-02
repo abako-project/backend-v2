@@ -4,7 +4,7 @@ This Compose stack implements REST-007/008 and ADR-0001. It is a local POC, not 
 
 ## Start
 
-For an existing environment, first read the [Digesta rename notes](../docs/project/digesta-rename.md) to retain its database, volume and secrets.
+An existing environment keeps its database, data directory and secrets together; see [environment compatibility](../docs/project/digesta-rename.md).
 
 Run from the workspace root on Linux with Docker Compose 2.24.4 or newer and a running Docker daemon accessible to your user. Container builds install their own toolchain and wasm-bindgen-cli 0.2.128.
 

@@ -103,12 +103,13 @@ Operate the preview as root on this host:
 - Non-login application user: `digesta`, UID 999, GID 987
 - Compose project: `digesta-preview`
 - PostgreSQL volume: `digesta-preview_adapter-postgres-data`
-- Adapter proxy target: `127.0.0.1:4080`; wallet, mock and database have no
-  published host ports.
+- Adapter proxy target: `127.0.0.1:4080`; no other container publishes a host
+  port.
 
-All four images are digest-pinned in [compose.yaml](../../infra/preview/compose.yaml).
-The three application containers run as the dedicated user with read-only root
-filesystems and bounded logs. PostgreSQL uses its supported entrypoint and
+The running preview is the `v0.2.0` deployment, whose API reaches a separate
+signing container and mock-provider container; its images are digest-pinned in
+the server's copy of `compose.yaml`. The application containers run as the
+dedicated user with read-only root filesystems and bounded logs. PostgreSQL uses its supported entrypoint and
 dedicated volume. Actual deployment settings are in root-only `deployment.env`;
 the checked-in example's numeric IDs are placeholders.
 
@@ -160,7 +161,7 @@ python3 /opt/digesta/preview/verify-restore.py
 
 This briefly stops only the preview. Backups include secrets and require private
 handling. The drill proves recovery of this preview snapshot; scheduled/off-host
-backups, continuous recovery and production custody are not configured.
+backups, continuous recovery and production key management are not configured.
 
 The hostname move has a separate configuration backup at
 `/srv/digesta/preview/backups/dev-host-20261021103306`. It contains both original
@@ -192,9 +193,25 @@ Stopping it leaves its public proxy route in place and returns upstream errors;
 remove the added dev-site API block with a validated configuration change when
 withdrawing the preview. Preserve all data, secrets and legacy services.
 
-The source now requires matching reviewed `API_IMAGE`, `WALLET_IMAGE` and
-`CONTRACT_PROVIDER_IMAGE` digests for a fresh installation. Pass them through
-`provision.py --api-image ... --wallet-image ... --provider-image ...`.
-Earlier native-provider stores are incompatible; use separately initialized state.
-This source change neither resets nor upgrades the running preview. Publication
-requires the current SDK dependency check and separate owner approval.
+## The preview on a fork of Kreivo
+
+The files in [infra/preview](../../infra/preview/compose.yaml) run the API on
+a fork of Kreivo with PostgreSQL, as the local stack does: a reviewed
+`API_IMAGE` digest, a snapshot of Kreivo on the host (`KREIVO_SNAPSHOT`,
+outside the state directory), the fork's data under `data/chain`, and the
+derivation secret and bootstrap password, which `provision.py` generates:
+
+```bash
+python3 /opt/digesta/preview/provision.py --host dev.abako.xyz \
+  --api-image ghcr.io/<repository-owner>/digesta-api@sha256:... \
+  --kreivo-snapshot /srv/digesta/kreivo/kreivo-41144847.snap
+```
+
+The snapshot must be readable by the `digesta` user. The first start takes
+minutes: the API sets the contracts up and brings the fork's clock to today.
+`KREIVO_COMMUNITY` defaults to 4242, as locally. The running preview's state
+and secrets cannot be reused: `provision.py` refuses existing state without
+matching secrets and a changed `deployment.env`, so the new deployment needs a
+fresh state directory and PostgreSQL volume. Sessions last 15 minutes, not
+the 24 hours described above. Deploying it needs a published image and
+separate owner approval.
