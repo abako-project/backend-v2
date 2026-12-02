@@ -49,3 +49,44 @@ jobs:
         run: cargo install cargo-deny --version 0.20.2 --locked
       - name: Enforce contract runtime dependency policy before release
         run: bash scripts/verify.sh contract-provider-dependencies
+
+  fork:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.1
+      # A snapshot of Kreivo at block 41144847 (runtime spec 136), attached to
+      # the release of this tag. A new snapshot gets a new tag and digest.
+      KREIVO_SNAPSHOT_TAG: kreivo-snapshot-41144847
+      KREIVO_SNAPSHOT_FILE: kreivo-41144847.snap
+      KREIVO_SNAPSHOT_SHA256: 80653b01472ac975a29c91245b620af39555e368ff4e28aebf85a4f14b3bc45d
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the tagged commit to be on master
+        if: ${{ inputs.require-master }}
+        run: git merge-base --is-ancestor HEAD origin/master
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable branch
+        with:
+          toolchain: 1.96.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: Install PostgreSQL server tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes postgresql
+          for pg_bindir in /usr/lib/postgresql/*/bin; do
+            if [[ -x "$pg_bindir/initdb" ]]; then
+              echo "$pg_bindir" >> "$GITHUB_PATH"
+            fi
+          done
+      - name: Download the pinned Kreivo snapshot
+        run: |
+          snapshot="$RUNNER_TEMP/$KREIVO_SNAPSHOT_FILE"
+          curl --fail --location --silent --show-error --retry 3 --output "$snapshot" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$KREIVO_SNAPSHOT_TAG/$KREIVO_SNAPSHOT_FILE"
+          echo "$KREIVO_SNAPSHOT_SHA256  $snapshot" | sha256sum --check
+          echo "KREIVO_FORK_SNAPSHOT=$snapshot" >> "$GITHUB_ENV"
+      - name: Verify the API on a fork of Kreivo
+        run: bash scripts/verify.sh fork
