@@ -3,6 +3,9 @@
 !Cargo.lock
 !contracts/
 !contracts/openapi.json
+!bundles/
+!bundles/dao.contract
+!bundles/project.contract
 !crates/
 !crates/**
 !services/

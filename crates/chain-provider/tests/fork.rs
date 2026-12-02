@@ -24,10 +24,7 @@ use zeroize::Zeroizing;
 
 type Outcome<T = ()> = Result<T, Box<dyn Error>>;
 
-const CONTRACTS: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../services/contract-provider/fixtures"
-);
+const CONTRACTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bundles");
 const OPERATOR: &str = "operator@digesta";
 
 fn key(seed: u8) -> Outcome<Key> {

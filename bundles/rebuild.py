@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild pinned v5 fixtures from a committed contracts checkout; publish nothing."""
+"""Rebuild the pinned contract bundles from a contracts checkout and check they match; publish nothing."""
 import argparse
 import hashlib
 import json
@@ -21,11 +21,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="local checkout of the canonical contracts repository")
     parser.add_argument("--offline", action="store_true")
-    parser.add_argument("--contract", action="append", help="rebuild only a named fixture; repeat to select several")
-    parser.add_argument("--test-fixtures", action="store_true", help="rebuild test-only contracts instead of the application bundle")
+    parser.add_argument("--contract", action="append", help="rebuild only a named bundle; repeat to select several")
     args = parser.parse_args()
-    fixtures = HERE / ("tests/fixtures" if args.test_fixtures else "fixtures")
-    manifest = json.loads((fixtures / "manifest.json").read_text())
+    manifest = json.loads((HERE / "manifest.json").read_text())
     with tempfile.TemporaryDirectory(prefix="ink-v5-rebuild-") as temporary:
         directory = Path(temporary)
         archive = directory / "source.tar"
@@ -34,8 +32,8 @@ def main():
         with tarfile.open(archive) as source:
             source.extractall(directory / "source", filter="data")
         if args.contract and set(args.contract) - manifest["contracts"].keys():
-            raise SystemExit("Unknown contract fixture")
-        lock = HERE / "fixtures/contracts.lock"
+            raise SystemExit("Unknown contract bundle")
+        lock = HERE / "contracts.lock"
         source_lock = directory / "source/Cargo.lock"
         if digest(lock) != manifest["lockSha256"] or digest(source_lock) != manifest["lockSha256"]:
             raise SystemExit("Shared build lock mismatch")
@@ -55,7 +53,7 @@ def main():
             target = directory / "source/target" / name
             output = target / "ink" / artifact_name
             built = json.loads((output / f"{artifact_name}.contract").read_text())
-            pinned = json.loads((fixtures / f"{name}.contract").read_text())
+            pinned = json.loads((HERE / f"{name}.contract").read_text())
             if built["source"]["hash"] != entry["wasmBlake2b256"]:
                 raise SystemExit(f"{name}: WASM differs from the pinned bundle")
             for key in ["spec", "types", "storage", "version"]:

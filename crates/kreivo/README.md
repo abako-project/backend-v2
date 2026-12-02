@@ -93,8 +93,8 @@ current, for the tests to start from:
 cargo run -p kreivo --all-features --release --example catch_up -- kreivo.snap current.snap
 ```
 
-They deploy the pinned Dao and Project artifacts from
-`services/contract-provider/fixtures`.
+They deploy the pinned Dao and Project bundles from [`bundles`](../../bundles)
+and seed the Dao's catalog from `tests/catalog.json`.
 
 ## Dependencies
 

@@ -852,7 +852,7 @@ def run_on_fork(binaries, snapshot, scenario=exercise):
             "ADAPTER_DATABASE_URL": temporary_postgres(stack, directory),
             "KREIVO_URL": f"fork:{snapshot}",
             "KREIVO_DATA_DIR": str(directory / "chain"),
-            "KREIVO_CONTRACTS_DIR": str(ROOT / "services/contract-provider/fixtures"),
+            "KREIVO_CONTRACTS_DIR": str(ROOT / "bundles"),
             "DERIVATION_SECRET_FILE": str(directory / "derivation-secret"),
             "ALLOWED_ORIGINS": ",".join(ORIGINS), "COOKIE_SECURE": "false",
             "ENABLE_MOCK_FUNDING": "true",

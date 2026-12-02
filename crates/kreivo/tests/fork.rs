@@ -30,10 +30,7 @@ type Outcome<T = ()> = Result<T, Box<dyn Error>>;
 
 /// One native unit: Kreivo's token has 12 decimals.
 const UNIT: u128 = 1_000_000_000_000;
-const FIXTURES: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../services/contract-provider"
-);
+const BUNDLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bundles");
 /// The provider's local budget for the Dao constructor, which needs more
 /// proof than a Kreivo block carries.
 const CONSTRUCTOR_GAS: Weight = Weight {
@@ -62,9 +59,8 @@ fn key(seed: u8) -> Outcome<Key> {
 
 /// The WASM of a `.contract` bundle.
 fn code(name: &str) -> Outcome<Vec<u8>> {
-    let bundle: serde_json::Value = serde_json::from_slice(&std::fs::read(format!(
-        "{FIXTURES}/fixtures/{name}.contract"
-    ))?)?;
+    let bundle: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(format!("{BUNDLES}/{name}.contract"))?)?;
     let hex = bundle["source"]["wasm"]
         .as_str()
         .and_then(|hex| hex.strip_prefix("0x"))
@@ -95,8 +91,9 @@ type Seed = (
 );
 
 fn catalog() -> Outcome<Catalog> {
-    let seed: Seed = serde_json::from_slice(&std::fs::read(format!(
-        "{FIXTURES}/tests/fixtures/catalog.json"
+    let seed: Seed = serde_json::from_slice(&std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/catalog.json"
     ))?)?;
     Ok((seed.0, seed.1, seed.2))
 }
