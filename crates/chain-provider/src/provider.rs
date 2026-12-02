@@ -182,7 +182,7 @@ fn code(directory: &Path, name: &str) -> Result<Vec<u8>, Error> {
         .collect()
 }
 
-/// The catalog the Dao starts with, as the embedded provider seeds it.
+/// The catalog the Dao starts with.
 fn catalog(
     generation: protocol::ProviderInstanceId,
 ) -> (

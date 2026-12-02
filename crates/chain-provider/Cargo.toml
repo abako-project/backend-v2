@@ -33,6 +33,6 @@ webauthn-authenticator-rs = { version = "=0.5.5", default-features = false, feat
 webauthn-rs-proto = "=0.5.5"
 url.workspace = true
 
-# Ported from the embedded provider, which did not follow the workspace lints.
+# The crate keeps its own lint set instead of the workspace lints.
 [lints.rust]
 unsafe_code = "forbid"

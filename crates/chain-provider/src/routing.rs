@@ -1,4 +1,4 @@
-//! ABI routing, ported from the embedded provider. Domain permissions and
+//! ABI routing of commands to contract messages. Domain permissions and
 //! rules run only in the pinned contracts.
 use crate::transport::execution::{Effect, ExecutionInputs};
 use crate::{Account, Error};

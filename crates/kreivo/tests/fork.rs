@@ -31,8 +31,8 @@ type Outcome<T = ()> = Result<T, Box<dyn Error>>;
 /// One native unit: Kreivo's token has 12 decimals.
 const UNIT: u128 = 1_000_000_000_000;
 const BUNDLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bundles");
-/// The provider's local budget for the Dao constructor, which needs more
-/// proof than a Kreivo block carries.
+/// A budget for the Dao constructor, which needs more proof than a Kreivo
+/// block carries; the fork's `deploy` may exceed a block.
 const CONSTRUCTOR_GAS: Weight = Weight {
     ref_time: 1_000_000_000_000,
     proof_size: 16 * 1024 * 1024,
@@ -81,7 +81,7 @@ type Catalog = (
     Vec<CatalogEntryCore>,
     Vec<SkillRoleCore>,
 );
-/// The provider's seed fixture: the catalog, then its workers and requests.
+/// The seed fixture: the catalog, then its workers and requests.
 type Seed = (
     Vec<CatalogEntryCore>,
     Vec<CatalogEntryCore>,

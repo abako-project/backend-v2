@@ -1,10 +1,10 @@
 //! The provider's private interface, served from a fork of Kreivo.
 //!
-//! The embedded contract provider runs Dao and Project in its own runtime.
-//! This crate answers the same private interface from the contracts on a
-//! Kreivo fork, through the `kreivo` crate, so the API's calls and its
-//! operation pipeline do not change. The command routing, the fact decoding
-//! and the signed-operation shell are the provider's.
+//! The API's calls and its operation pipeline talk to the provider and wallet
+//! interfaces. This crate answers them from the Dao and Project contracts on
+//! a Kreivo fork, through the `kreivo` crate: it routes commands to contract
+//! messages, decodes the contracts' facts, and keeps the nonces, receipts and
+//! events of the signed-operation shell.
 #![cfg(feature = "fork")]
 
 mod facts;
