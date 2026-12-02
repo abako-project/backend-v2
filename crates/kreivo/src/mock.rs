@@ -22,9 +22,6 @@ use crate::{Chain, Error, Result, Weight, worker::State};
 
 /// Bit of `ReturnFlags` an ink! constructor sets when it reverts.
 const REVERT: u32 = 1;
-/// `ExtraFlags` of an account created since balances dropped reserved-balance
-/// accounting from the reference counters.
-const NEW_LOGIC: u128 = 1 << 127;
 
 /// The development operations of a [`Chain`] that is a fork.
 #[derive(Debug)]
@@ -265,7 +262,7 @@ impl Mock<'_> {
 pub(crate) const PAYMENT_ASSET: &str = "FungibleAssetLocation::Here(1)";
 
 /// A relay chain block, Kreivo's clock.
-const RELAY_BLOCK_MS: u64 = 6_000;
+const RELAY_BLOCK_MS: u64 = sube::fork::SLOT_DURATION_MS;
 /// Skipped relay blocks whose agendas the scheduler serves in one block.
 const SERVED_PER_BLOCK: u32 = 24;
 
@@ -355,7 +352,7 @@ impl Reader<'_> {
             .borrow_mut()
             .call(head, "ContractsApi_call", &parameters)?;
         let (_, _, outcome) = decode_result(&output, |input| ExecReturnValue::decode(input))?;
-        let value = outcome.map_err(Error::Rejected)?;
+        let value = outcome.map_err(Error::rejected)?;
         Ok(crate::Returned {
             reverted: value.flags & REVERT != 0,
             data: value.data,
@@ -385,6 +382,10 @@ impl State {
         self.sube.fork().cloned().ok_or(Error::NotAFork)
     }
 
+    fn dev(&self) -> Result<sube::dev::Dev<'_>> {
+        self.sube.dev().ok_or(Error::NotAFork)
+    }
+
     fn seal(fork: &SharedFork) -> Result<()> {
         fork.borrow_mut().new_block()?;
         Ok(())
@@ -392,10 +393,7 @@ impl State {
 
     fn advance(&self, relay_blocks: u32) -> Result<()> {
         let fork = self.fork()?;
-        // The next block lands that many relay blocks after its parent, and
-        // never fewer than one.
-        fork.borrow_mut().time_travel(relay_blocks);
-        Self::seal(&fork)?;
+        self.dev()?.advance(relay_blocks)?;
 
         // The scheduler serves the agendas of the skipped relay blocks over
         // the next blocks and fills them while it does: transactions are
@@ -428,71 +426,14 @@ impl State {
     }
 
     fn endow(&self, account: AccountId32, free: u128) -> Result<()> {
-        let fork = self.fork()?;
-        let metadata = self.sube.metadata();
-        let system = metadata
-            .pallet_by_name("System")
-            .ok_or_else(|| Error::Decode("no System pallet".into()))?;
-        let entry = StorageKey::build_with_registry(
-            &metadata.registry,
-            system,
-            "Account",
-            &[hex0x(account.as_bytes())],
-        )?;
-        let key = entry.key();
-        {
-            let fork = fork.borrow();
-            if fork.storage(fork.head_index(), None, &key).is_some() {
-                return Err(Error::Invalid(format!("{account} already exists")));
-            }
-        }
-        let info = DynValue::obj(&[
-            ("nonce", DynValue::U32(0)),
-            ("consumers", DynValue::U32(0)),
-            ("providers", DynValue::U32(1)),
-            ("sufficients", DynValue::U32(0)),
-            (
-                "data",
-                DynValue::obj(&[
-                    ("free", DynValue::U128(free)),
-                    ("reserved", DynValue::U128(0)),
-                    ("frozen", DynValue::U128(0)),
-                    ("flags", DynValue::U128(NEW_LOGIC)),
-                ]),
-            ),
-        ]);
-        let value = scales::to_vec_with_info(&info, Some((&metadata.registry, entry.ty)))
-            .map_err(|error| Error::Invalid(format!("AccountInfo: {error}")))?;
-        let mut diff = Diff::default();
-        diff.insert(key, value);
-
-        // The new balance is part of the issuance: the runtime refuses to move
-        // more than the issuance it knows of.
-        let balances = metadata
-            .pallet_by_name("Balances")
-            .ok_or_else(|| Error::Decode("no Balances pallet".into()))?;
-        let no_keys: &[&str] = &[];
-        let issuance = StorageKey::build_with_registry(
-            &metadata.registry,
-            balances,
-            "TotalIssuance",
-            no_keys,
-        )?
-        .key();
-        let issued = {
-            let fork = fork.borrow();
-            match fork.storage(fork.head_index(), None, &issuance) {
-                Some(bytes) => u128::decode(&mut &bytes[..])
-                    .map_err(|error| Error::Decode(format!("TotalIssuance: {error}")))?,
-                None => 0,
-            }
-        };
-        let issued = issued
-            .checked_add(free)
-            .ok_or_else(|| Error::Invalid("the issuance would overflow".into()))?;
-        diff.insert(issuance, issued.encode());
-        fork.borrow_mut().set_storage(diff)?;
-        Self::seal(&fork)
+        self.dev()?
+            .endow(account.as_bytes(), free)
+            .map_err(|error| match error {
+                // An account that exists, or an issuance that would overflow.
+                sube::Error::OperationFailed(reason) => Error::Invalid(reason),
+                error => error.into(),
+            })?;
+        Self::seal(&self.fork()?)
     }
 
     fn upload(&self, owner: AccountId32, code: &[u8]) -> Result<[u8; 32]> {
@@ -509,7 +450,7 @@ impl State {
         let uploaded = match output.split_first() {
             Some((0, mut value)) => <([u8; 32], u128)>::decode(&mut value)
                 .map_err(|error| Error::Decode(error.to_string()))?,
-            _ => return Err(Error::Rejected(format!("upload: {}", hex0x(&output)))),
+            _ => return Err(Error::rejected(format!("upload: {}", hex0x(&output)))),
         };
         fork.borrow_mut()
             .call_mut("ContractsApi_upload_code", &parameters)?;
@@ -544,9 +485,9 @@ impl State {
             .borrow_mut()
             .call(head, "ContractsApi_instantiate", &parameters)?;
         let (_, _, outcome) = decode_result(&output, |input| Instantiated::decode(input))?;
-        let created = outcome.map_err(|error| Error::Rejected(format!("instantiate: {error}")))?;
+        let created = outcome.map_err(|error| Error::rejected(format!("instantiate: {error}")))?;
         if created.result.flags & REVERT != 0 {
-            return Err(Error::Rejected(format!(
+            return Err(Error::rejected(format!(
                 "constructor reverted: {}",
                 hex0x(&created.result.data)
             )));
@@ -584,7 +525,7 @@ impl State {
         if !matches!(output.as_slice(), [0, 0, ..]) {
             let reason = dispatch_failure(self.sube.metadata(), &output)
                 .unwrap_or_else(|| hex0x(output.get(..output.len().min(48)).unwrap_or_default()));
-            return Err(Error::Rejected(format!("privileged call: {reason}")));
+            return Err(Error::rejected(format!("privileged call: {reason}")));
         }
         fork.borrow_mut()
             .call_mut("DryRunApi_dry_run_call", &parameters)?;
@@ -622,20 +563,7 @@ impl State {
 
     /// The head's `Timestamp.Now`.
     fn timestamp(&self) -> Result<u64> {
-        let fork = self.fork()?;
-        let metadata = self.sube.metadata();
-        let timestamp = metadata
-            .pallet_by_name("Timestamp")
-            .ok_or_else(|| Error::Decode("no Timestamp pallet".into()))?;
-        let no_keys: &[&str] = &[];
-        let key =
-            StorageKey::build_with_registry(&metadata.registry, timestamp, "Now", no_keys)?.key();
-        let fork = fork.borrow();
-        let bytes = fork
-            .storage(fork.head_index(), None, &key)
-            .ok_or_else(|| Error::Decode("the head has no timestamp".into()))?;
-        u64::decode(&mut &bytes[..])
-            .map_err(|error| Error::Decode(format!("Timestamp.Now: {error}")))
+        Ok(self.dev()?.timestamp()?)
     }
 
     /// The child trie that holds `contract`'s storage.
@@ -661,11 +589,6 @@ impl State {
     }
 
     fn save(&self, path: &std::path::Path) -> Result<()> {
-        let fork = self.fork()?;
-        let snapshot = fork.borrow().snapshot();
-        // Write beside the target and rename, so a crash leaves the old file.
-        let partial = path.with_extension("partial");
-        snapshot.save(&partial)?;
-        std::fs::rename(&partial, path).map_err(|error| Error::Unavailable(error.to_string()))
+        Ok(self.fork()?.borrow().snapshot().save(path)?)
     }
 }

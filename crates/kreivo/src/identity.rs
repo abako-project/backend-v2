@@ -5,24 +5,20 @@
 //! chain to verify. The caller keeps the [`Enrollment`] or [`SessionRequest`]
 //! in between, on the server, bound to whoever started it.
 
-use core::cell::RefCell;
-
 use blake2::{Blake2b, Digest, digest::consts::U32};
-use parity_scale_codec::{Compact, Encode};
-use pass::workflow::{ChallengeRequest, DeviceAttestation, DeviceAuthenticator};
-use pass::{Account, DeviceFilter, DeviceId, HashedUserId, PassAuthenticator};
+use pass::key::SignatureType;
+use pass::webauthn::{AssertionResponse, AttestationResponse};
+use pass::workflow::{ChallengeRequest, DeviceAttestation};
+use pass::{Account, DeviceFilter, DeviceId, HashedUserId, PassIdentity, Pending};
 use protocol::AccountId32;
-use sube::extrinsic::ChainContext;
-use sube::{
-    Backend, DynValue, ExtrinsicAssembler, Mortality, PreparedCall, TransactionOptions, WaitFor,
-};
+use sube::{DynValue, Mortality, PreparedCall, TransactionOptions, WaitFor};
 
 use crate::{Error, Key, Receipt, Result, worker::State};
 
 /// The attestation and credential variant of key devices.
-const SUBSTRATE_KEY: &str = "SubstrateKey";
+const SUBSTRATE_KEY: &str = pass::key::VARIANT;
 /// The attestation and credential variant of passkeys.
-const WEBAUTHN: &str = "WebAuthn";
+const WEBAUTHN: &str = pass::webauthn::VARIANT;
 /// How many blocks a request waiting for its device stays valid: inside the
 /// 900 blocks Kreivo accepts a challenge for.
 const REQUEST_BLOCKS: u64 = 512;
@@ -95,7 +91,7 @@ pub struct PasskeyAssertion {
 /// The device ID of the passkey with this credential ID.
 #[must_use]
 pub fn passkey_device(credential_id: &[u8]) -> AccountId32 {
-    AccountId32::from_bytes(Blake2b::<U32>::digest(credential_id).into())
+    AccountId32::from_bytes(pass::webauthn::device_id(credential_id).0)
 }
 
 /// A key device answering an [`Enrollment`].
@@ -108,7 +104,7 @@ pub struct DeviceKey {
 }
 
 /// A session waiting for the device's signature.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct SessionRequest {
     /// The user logging in.
     pub user: UserId,
@@ -122,120 +118,8 @@ pub struct SessionRequest {
     pub message: Vec<u8>,
     /// What a passkey signs: the challenge of its `get()`.
     pub challenge: [u8; 32],
-    /// The call and the transaction context the signature commits to.
-    call: Vec<u8>,
-    spec_version: u32,
-    tx_version: u32,
-    genesis: [u8; 32],
-    nonce: u64,
-    checkpoint: crate::Block,
-    mortality: Mortality,
-}
-
-/// Records the challenge `PassAuthenticate` asks a device of this kind for,
-/// and stops.
-struct Asked(&'static str, RefCell<Option<ChallengeRequest>>);
-
-impl DeviceAuthenticator for Asked {
-    fn variant(&self) -> &'static str {
-        self.0
-    }
-
-    async fn attest(&self, _: &ChallengeRequest) -> sube::Result<DeviceAttestation> {
-        Err(sube::Error::Signing("not an enrollment".into()))
-    }
-
-    async fn assert(&self, request: &ChallengeRequest) -> sube::Result<DynValue> {
-        *self.1.borrow_mut() = Some(request.clone());
-        Err(sube::Error::Signing("waiting for the device".into()))
-    }
-}
-
-/// Answers the recorded challenge with the signature a device produced.
-struct Answered {
-    challenge: [u8; 32],
-    signature: [u8; 64],
-}
-
-impl DeviceAuthenticator for Answered {
-    fn variant(&self) -> &'static str {
-        SUBSTRATE_KEY
-    }
-
-    async fn attest(&self, _: &ChallengeRequest) -> sube::Result<DeviceAttestation> {
-        Err(sube::Error::Signing("not an enrollment".into()))
-    }
-
-    async fn assert(&self, request: &ChallengeRequest) -> sube::Result<DynValue> {
-        if request.challenge != self.challenge {
-            return Err(sube::Error::Signing(
-                "the transaction no longer matches what the device signed".into(),
-            ));
-        }
-        // substrate-keys `KeySignature { user_id, message, signature }`.
-        Ok(DynValue::obj(&[(
-            SUBSTRATE_KEY,
-            DynValue::obj(&[
-                ("user_id", DynValue::from(request.user_id.0)),
-                ("message", request.message_value()),
-                ("signature", sr25519(&self.signature)),
-            ]),
-        )]))
-    }
-}
-
-/// Answers the recorded challenge with what a passkey produced.
-struct AnsweredPasskey<'a> {
-    challenge: [u8; 32],
-    assertion: &'a PasskeyAssertion,
-}
-
-impl DeviceAuthenticator for AnsweredPasskey<'_> {
-    fn variant(&self) -> &'static str {
-        WEBAUTHN
-    }
-
-    async fn attest(&self, _: &ChallengeRequest) -> sube::Result<DeviceAttestation> {
-        Err(sube::Error::Signing("not an enrollment".into()))
-    }
-
-    async fn assert(&self, request: &ChallengeRequest) -> sube::Result<DynValue> {
-        if request.challenge != self.challenge {
-            return Err(sube::Error::Signing(
-                "the transaction no longer matches what the passkey signed".into(),
-            ));
-        }
-        // webauthn `Assertion { meta, authenticator_data, client_data, signature }`.
-        Ok(DynValue::obj(&[(
-            WEBAUTHN,
-            DynValue::obj(&[
-                (
-                    "meta",
-                    DynValue::obj(&[
-                        ("authority_id", DynValue::from(request.authority_id.0)),
-                        ("user_id", DynValue::from(request.user_id.0)),
-                        ("context", DynValue::from(request.context)),
-                    ]),
-                ),
-                (
-                    "authenticator_data",
-                    DynValue::from(self.assertion.authenticator_data.clone()),
-                ),
-                (
-                    "client_data",
-                    DynValue::from(self.assertion.client_data.clone()),
-                ),
-                (
-                    "signature",
-                    DynValue::from(self.assertion.signature.clone()),
-                ),
-            ]),
-        )]))
-    }
-}
-
-fn sr25519(signature: &[u8; 64]) -> DynValue {
-    DynValue::obj(&[("Sr25519", DynValue::from(signature.as_slice()))])
+    /// The transaction the device's answer authorizes.
+    pending: Box<Pending>,
 }
 
 fn block_number(number: u64) -> Result<u32> {
@@ -292,12 +176,11 @@ impl State {
 
     fn register_call(&self, enrollment: &Enrollment, device: &DeviceKey) -> Result<PreparedCall> {
         let attestation = self.attestation(enrollment, device)?;
-        Ok(self.sube.prepare_call(
-            &format!("{}/{}", self.pass.pallet, self.pass.register.name),
-            &DynValue::obj(&[
-                ("user", DynValue::from(enrollment.user.0)),
-                ("attestation", attestation.runtime_value()),
-            ]),
+        Ok(pass::workflow::prepare_register(
+            self.sube.metadata(),
+            &self.pass,
+            HashedUserId(enrollment.user.0),
+            &attestation,
         )?)
     }
 
@@ -312,30 +195,8 @@ impl State {
     ) -> Result<Receipt> {
         let register = self.register_call(enrollment, device)?;
         let fund = self.transfer_call(enrollment.account, funds)?;
-        let call = self.batch(vec![register.bytes, fund.bytes])?;
+        let call = self.sube.prepare_batch_all(&[register, fund])?;
         self.submit(&call, &registrar.signer()).await
-    }
-
-    /// `Utility.batch_all` of `calls`: all of them, or none.
-    fn batch(&self, calls: Vec<Vec<u8>>) -> Result<PreparedCall> {
-        // Its two index bytes come from an empty batch; the calls follow.
-        let empty = self.sube.prepare_call(
-            "utility/batch_all",
-            &DynValue::obj(&[("calls", DynValue::Seq(Vec::new()))]),
-        )?;
-        let Some(indices) = empty.bytes.get(..2) else {
-            return Err(Error::Decode("Utility.batch_all has no indices".into()));
-        };
-        let count = u32::try_from(calls.len())
-            .map_err(|_| Error::Invalid("too many calls in a batch".into()))?;
-        let mut bytes = indices.to_vec();
-        Compact(count).encode_to(&mut bytes);
-        bytes.extend(calls.into_iter().flatten());
-        Ok(PreparedCall {
-            pallet: empty.pallet,
-            call: empty.call,
-            bytes,
-        })
     }
 
     /// The attestation of the key device that signed `enrollment`.
@@ -349,16 +210,12 @@ impl State {
         if request.signed_message() != enrollment.message {
             return Err(Error::Invalid("the enrollment is not this chain's".into()));
         }
-        // substrate-keys `KeyRegistration { public, message, signature }`.
-        Ok(DeviceAttestation {
-            device_id: DeviceId(device.public.into_bytes()),
-            variant: SUBSTRATE_KEY.into(),
-            payload: DynValue::obj(&[
-                ("public", DynValue::from(device.public.into_bytes())),
-                ("message", request.message_value()),
-                ("signature", sr25519(&device.signature)),
-            ]),
-        })
+        Ok(pass::key::attestation(
+            &request,
+            device.public.as_bytes(),
+            SignatureType::Sr25519,
+            &device.signature,
+        )?)
     }
 
     /// What a session key may call: contracts, and nothing else.
@@ -379,7 +236,7 @@ impl State {
             &self.session_filter()?,
             None,
         )?;
-        self.device_request(SUBSTRATE_KEY, user, device, session, call.bytes)
+        self.device_request(SUBSTRATE_KEY, user, device, session, call)
             .await
     }
 
@@ -397,7 +254,7 @@ impl State {
             &self.session_filter()?,
             None,
         )?;
-        self.device_request(WEBAUTHN, user, device, session, call.bytes)
+        self.device_request(WEBAUTHN, user, device, session, call)
             .await
     }
 
@@ -420,22 +277,16 @@ impl State {
         if request.challenge != enrollment.challenge {
             return Err(Error::Invalid("the enrollment is not this chain's".into()));
         }
-        let device = passkey_device(&passkey.credential_id);
-        let device_id = DeviceId(device.into_bytes());
-        // webauthn `Attestation { meta, authenticator_data, client_data, public_key }`.
-        let attestation = DeviceAttestation {
-            device_id,
-            variant: WEBAUTHN.into(),
-            payload: DynValue::obj(&[
-                ("meta", request.registration_meta(device_id)),
-                (
-                    "authenticator_data",
-                    DynValue::from(passkey.authenticator_data.clone()),
-                ),
-                ("client_data", DynValue::from(passkey.client_data.clone())),
-                ("public_key", DynValue::from(passkey.public_key.clone())),
-            ]),
-        };
+        let attestation = pass::webauthn::attestation(
+            &request,
+            AttestationResponse {
+                credential_id: passkey.credential_id.clone(),
+                authenticator_data: passkey.authenticator_data.clone(),
+                client_data: passkey.client_data.clone(),
+                public_key: passkey.public_key.clone(),
+            },
+        );
+        let device = AccountId32::from_bytes(attestation.device_id.0);
         let open_session = format!("{}/{}", self.pass.pallet, self.pass.add_session_key.name);
         let filter = DeviceFilter::calls(self.sube.metadata(), [SESSION_CALL, &open_session])?;
         let add = pass::workflow::prepare_add_device(
@@ -445,7 +296,7 @@ impl State {
             &filter,
             false,
         )?;
-        self.device_request(SUBSTRATE_KEY, enrollment.user, admin, device, add.bytes)
+        self.device_request(SUBSTRATE_KEY, enrollment.user, admin, device, add)
             .await
     }
 
@@ -462,7 +313,7 @@ impl State {
             &self.pass,
             DeviceId(device.into_bytes()),
         )?;
-        self.device_request(SUBSTRATE_KEY, user, admin, device, remove.bytes)
+        self.device_request(SUBSTRATE_KEY, user, admin, device, remove)
             .await
     }
 
@@ -476,23 +327,24 @@ impl State {
         new: &DeviceKey,
     ) -> Result<SessionRequest> {
         let attestation = self.attestation(enrollment, new)?;
-        // `Pass.add_device` takes no filter and makes the device an admin
-        // device, which is what replaces one.
-        let add = self.sube.prepare_call(
-            &format!("{}/add_device", self.pass.pallet),
-            &DynValue::obj(&[("attestation", attestation.runtime_value())]),
+        let add = pass::workflow::prepare_add_device(
+            self.sube.metadata(),
+            &self.pass,
+            &attestation,
+            &DeviceFilter::Admin,
+            true,
         )?;
         let remove = pass::workflow::prepare_remove_device(
             self.sube.metadata(),
             &self.pass,
             DeviceId(old.into_bytes()),
         )?;
-        let batch = self.batch(vec![add.bytes, remove.bytes])?.bytes;
+        let batch = self.sube.prepare_batch_all(&[add, remove])?;
         self.device_request(SUBSTRATE_KEY, enrollment.user, old, new.public, batch)
             .await
     }
 
-    /// Assemble `call` as `user`'s pass account up to the point where
+    /// Prepare `call` as `user`'s pass account up to the point where
     /// `device` is asked to sign it.
     async fn device_request(
         &mut self,
@@ -500,7 +352,7 @@ impl State {
         user: UserId,
         device: AccountId32,
         session: AccountId32,
-        call: Vec<u8>,
+        call: PreparedCall,
     ) -> Result<SessionRequest> {
         if !self.pass.supports_credential(kind) {
             return Err(Error::Invalid(format!(
@@ -520,52 +372,23 @@ impl State {
         let context =
             sube::extrinsic::build_context(self.sube.backend(), &metadata, &options, &account.0)
                 .await?;
-        let checkpoint = crate::Block {
-            number: block_number(context.checkpoint_number)?,
-            hash: context.checkpoint_hash,
-        };
-
-        // Assemble up to the point where the device is asked to sign.
-        let asked = Asked(kind, RefCell::new(None));
-        let authenticator = PassAuthenticator::new(
-            &asked,
+        let identity = PassIdentity {
             account,
-            DeviceId(device.into_bytes()),
-            HashedUserId(user.0),
-            self.pass.authority_id,
-            checkpoint.number,
-            checkpoint.hash,
-        );
-        let stopped = authenticator
-            .assemble(
-                &call,
-                &metadata.extrinsic,
-                &metadata.registry,
-                &context,
-                &[],
-            )
-            .await;
-        let Some(request) = asked.1.into_inner() else {
-            return Err(match stopped {
-                Err(error) => error.into(),
-                Ok(_) => Error::Decode("PassAuthenticate asked for no credential".into()),
-            });
+            device_id: DeviceId(device.into_bytes()),
+            user_id: HashedUserId(user.0),
+            authority_id: self.pass.authority_id,
+            context: block_number(context.checkpoint_number)?,
+            block_hash: context.checkpoint_hash,
         };
-
+        let pending = Pending::new(identity, call, context, Vec::new(), &metadata)?;
         Ok(SessionRequest {
             user,
             account: AccountId32::from_bytes(account.0),
             device,
             session,
-            message: request.signed_message(),
-            challenge: request.challenge,
-            call,
-            spec_version: context.spec_version,
-            tx_version: context.tx_version,
-            genesis: context.genesis_hash,
-            nonce: context.account_nonce,
-            checkpoint,
-            mortality: context.mortality,
+            message: pending.request.signed_message(),
+            challenge: pending.request.challenge,
+            pending: Box::new(pending),
         })
     }
 
@@ -574,11 +397,9 @@ impl State {
         request: &SessionRequest,
         signature: [u8; 64],
     ) -> Result<Receipt> {
-        let answered = Answered {
-            challenge: request.challenge,
-            signature,
-        };
-        self.submit_authorized(request, &answered).await
+        let credential =
+            pass::key::credential(&request.pending.request, SignatureType::Sr25519, &signature)?;
+        self.submit_authorized(request, credential).await
     }
 
     pub(crate) async fn open_passkey_session(
@@ -586,55 +407,27 @@ impl State {
         request: &SessionRequest,
         assertion: &PasskeyAssertion,
     ) -> Result<Receipt> {
-        let answered = AnsweredPasskey {
-            challenge: request.challenge,
-            assertion,
-        };
-        self.submit_authorized(request, &answered).await
+        let credential = pass::webauthn::credential(
+            &request.pending.request,
+            AssertionResponse::new(
+                assertion.authenticator_data.clone(),
+                assertion.client_data.clone(),
+                assertion.signature.clone(),
+            ),
+        );
+        self.submit_authorized(request, credential).await
     }
 
     /// Submit the transaction of `request` with the device's answer.
     async fn submit_authorized(
         &mut self,
         request: &SessionRequest,
-        answered: &impl DeviceAuthenticator,
+        credential: DynValue,
     ) -> Result<Receipt> {
-        let context = ChainContext {
-            spec_version: request.spec_version,
-            tx_version: request.tx_version,
-            genesis_hash: request.genesis,
-            account_nonce: request.nonce,
-            checkpoint_number: u64::from(request.checkpoint.number),
-            checkpoint_hash: request.checkpoint.hash,
-            mortality: request.mortality,
-            tip: 0,
-        };
-        let authenticator = PassAuthenticator::new(
-            answered,
-            Account(request.account.into_bytes()),
-            DeviceId(request.device.into_bytes()),
-            HashedUserId(request.user.0),
-            self.pass.authority_id,
-            request.checkpoint.number,
-            request.checkpoint.hash,
-        );
-        let metadata = self.sube.metadata_rc();
-        let assembled = authenticator
-            .assemble(
-                &request.call,
-                &metadata.extrinsic,
-                &metadata.registry,
-                &context,
-                &[],
-            )
-            .await?;
-        let length = u32::try_from(assembled.bytes.len())
-            .map_err(|_| Error::Invalid("extrinsic too large".into()))?;
-        let extrinsic = [Compact(length).encode(), assembled.bytes].concat();
+        let extrinsic = request.pending.finish(credential, self.sube.metadata())?;
         let receipt = self
             .sube
-            .backend()
-            .submit(&extrinsic, WaitFor::Finalized, &metadata)
+            .submit_transaction(&extrinsic, WaitFor::Finalized)
             .await?;
         State::receipt(receipt)
     }
