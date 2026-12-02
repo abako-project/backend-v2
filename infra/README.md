@@ -35,9 +35,9 @@ is behind; `catch_up` prints how long it took. The first start forks
 `KREIVO_SNAPSHOT` and sets the contracts up; later starts resume the fork
 saved under `data/chain` and catch up only since its last save. A start must
 finish within the API's health check start period, 600 seconds, or Compose
-reports the API unhealthy: catch the snapshot up again if it is more than
-about three weeks old, and expect a fork left stopped for weeks to need the
-same time. The snapshot file must stay at `KREIVO_SNAPSHOT` for the container
+reports the API unhealthy: make a new caught-up copy when the one you have
+is more than about three weeks behind, and expect a fork left stopped for
+weeks to need the same time. The snapshot file must stay at `KREIVO_SNAPSHOT` for the container
 to start, even when the API resumes from `data/chain`.
 
 Open <http://localhost:8088>. The initial administrator username is `admin`; its password is in the private `bootstrap-admin-password` file. Enter it locally into the login form; do not paste it into logs, issues, or chat. No private key is available to browsers.
