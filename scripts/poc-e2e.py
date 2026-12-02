@@ -1,24 +1,22 @@
 #!/usr/bin/env python3
-"""Exercise real custodial REST operations against disposable local services.
+"""Exercise the REST API on a fork of Kreivo, with a disposable PostgreSQL.
 
-Run after `cargo build --workspace --all-features --locked`. PostgreSQL binaries
-(`initdb`, `pg_ctl`, `psql`) are required; no Docker or real tokens are used.
+Run after building the api, with a snapshot of Kreivo (see ci/README.md). A
+release build (`--binaries target/release`) runs the fork much faster.
+PostgreSQL binaries (`initdb`, `pg_ctl`, `psql`) are required; no Docker or
+real tokens are used.
 """
 
 import argparse
 from contextlib import ExitStack
 from datetime import date, timedelta
-import http.client
 import http.cookiejar
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import secrets
-import socket
 import subprocess
 import tempfile
-import threading
 import time
 import urllib.error
 import urllib.request
@@ -134,73 +132,6 @@ class Client:
             raise AssertionError("SSE did not emit a persisted notification")
 
 
-class LossyProvider(ThreadingHTTPServer):
-    """Drop one successful HTTP reply, after the real provider has committed."""
-
-    daemon_threads = True
-
-    def __init__(self, target):
-        super().__init__(("127.0.0.1", 0), ForwardRequest)
-        self.target = target
-        self.drop_next = False
-        self.dropped = 0
-
-    def handle_error(self, _request, _client_address):
-        # Intentional connection loss must not print headers or request bodies.
-        pass
-
-
-class ForwardRequest(BaseHTTPRequestHandler):
-    def log_message(self, _format, *_args):
-        pass
-
-    def do_GET(self):
-        self.forward()
-
-    def do_POST(self):
-        self.forward()
-
-    def forward(self):
-        size = int(self.headers.get("Content-Length", 0))
-        if size > 1024 * 1024:
-            self.send_error(413)
-            return
-        body = self.rfile.read(size) if size else None
-        headers = {key: value for key, value in self.headers.items()
-                   if key.lower() not in ("host", "connection", "transfer-encoding")}
-        connection = http.client.HTTPConnection("127.0.0.1", self.server.target, timeout=6)
-        try:
-            connection.request(self.command, self.path, body, headers)
-            response = connection.getresponse()
-            payload = response.read()
-            if (self.command == "POST" and self.path == "/internal/contracts/call"
-                    and response.status == 200 and self.server.drop_next):
-                self.server.drop_next = False
-                self.server.dropped += 1
-                self.close_connection = True
-                self.connection.shutdown(socket.SHUT_RDWR)
-                return
-            self.send_response(response.status)
-            self.send_header("Content-Type", response.getheader("Content-Type", "application/json"))
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
-        finally:
-            connection.close()
-
-
-def wait_ready(client, process):
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        require(process.poll() is None, "service exited before becoming ready")
-        try:
-            client.request("GET", "/ready", expected=(200, 204))
-            return
-        except (OSError, AssertionError):
-            time.sleep(0.1)
-    raise AssertionError("service did not become ready within 20 seconds")
-
-
 def stop_process(process):
     if process.poll() is None:
         process.terminate()
@@ -209,20 +140,6 @@ def stop_process(process):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
-
-
-def launch(stack, binary, port, environment, logs=None):
-    log = stack.enter_context(tempfile.TemporaryFile())
-    if logs is not None:
-        logs.append((binary.name, log))
-    process = subprocess.Popen(
-        [str(binary)], cwd=ROOT, stdout=log, stderr=log,
-        env={**os.environ, **environment, "BIND_ADDR": f"127.0.0.1:{port}"},
-    )
-    stack.callback(stop_process, process)
-    client = Client(f"http://127.0.0.1:{port}")
-    wait_ready(client, process)
-    return client
 
 
 def exercise_project_brief(client, coordinator, worker, outsider, project_path):
@@ -770,62 +687,8 @@ def scan_secret_logs(logs):
                     f"{service} log disclosed {name}")
 
 
-def run(binaries, scenario=exercise, provider_binary=None):
-    with ExitStack() as stack:
-        directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="digesta-e2e-")))
-        logs = []
-        adapter_database_url = temporary_postgres(stack, directory)
-        secret_dir = directory / "secrets"
-        subprocess.run([str(binaries / "wallet"), "init-dev-secrets", str(secret_dir)],
-                       check=True, stdout=subprocess.DEVNULL)
-        Client.secret_markers = tuple(
-            (name, (secret_dir / name).read_bytes().strip()) for name in
-            ("service-token", "master-key.hex", "root-seed.hex", "bootstrap-admin-password")
-        )
-        require(all(len(marker) >= 12 for _, marker in Client.secret_markers),
-                "secret marker too short for reliable scanning")
-        common = {"INTERNAL_SERVICE_TOKEN_FILE": str(secret_dir / "service-token")}
-        # These are candidates, not reservations. Let each service bind before
-        # choosing the next port; choose the adapter port after the proxy binds.
-        wallet_port = available_port()
-        wallet = launch(stack, binaries / "wallet", wallet_port, {
-            **common, "CUSTODY_DATABASE_URL": f"sqlite://{directory}/custody.sqlite?mode=rwc",
-            "CUSTODY_MASTER_KEY_FILE": str(secret_dir / "master-key.hex"),
-            "CUSTODY_ROOT_SEED_FILE": str(secret_dir / "root-seed.hex"),
-        }, logs)
-        provider_port = available_port()
-        launch(stack, provider_binary or ROOT / "services/contract-provider/target/debug/contract-provider", provider_port, {
-            **common,
-            "CONTRACT_DATABASE_PATH": str(directory / "contracts.sqlite"),
-            "ENABLE_MOCK_FUNDING": "true",
-            "MOCK_ROOT_ACCOUNT_FILE": str(secret_dir / "root-account.hex"),
-        }, logs)
-        proxy = LossyProvider(provider_port)
-        proxy_thread = threading.Thread(target=proxy.serve_forever, daemon=True)
-        proxy_thread.start()
-        stack.callback(proxy.server_close)
-        stack.callback(proxy.shutdown)
-        adapter_port = available_port()
-        adapter = launch(stack, binaries / "api", adapter_port, {
-            **common, "ADAPTER_DATABASE_URL": adapter_database_url,
-            "CUSTODY_URL": f"http://127.0.0.1:{wallet_port}",
-            "MOCK_PROVIDER_URL": f"http://127.0.0.1:{proxy.server_port}",
-            "ALLOWED_ORIGINS": ",".join(ORIGINS), "COOKIE_SECURE": "false",
-            "ENABLE_MOCK_FUNDING": "true",
-            "BOOTSTRAP_ADMIN_USERNAME": "admin",
-            "BOOTSTRAP_ADMIN_PASSWORD_FILE": str(secret_dir / "bootstrap-admin-password"),
-            "OPENAPI_PATH": str(ROOT / "contracts/openapi.json"),
-        }, logs)
-        scenario(adapter.base, (secret_dir / "bootstrap-admin-password").read_text().strip(), proxy)
-        wallet.request("GET", "/internal/metrics", headers={
-            "Authorization": "Bearer " + (secret_dir / "service-token").read_text().strip(),
-        })
-        scan_secret_logs(logs)
-        print(f"PASS contracts {scenario.__name__}: signed REST lifecycle")
-
-
 class NoProxy:
-    """The API on a fork has no provider service whose reply could be lost.
+    """Nothing stands between the scenarios and the API to lose a reply.
 
     The scenario's replay of the same operation must still return the same result.
     """
@@ -879,13 +742,10 @@ def run_on_fork(binaries, snapshot, scenario=exercise):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binaries", type=Path, default=ROOT / "target/debug")
-    parser.add_argument("--provider-binary", type=Path, help="explicit contract-provider executable")
-    parser.add_argument("--kreivo-snapshot", type=Path,
-                        help="run the API on a fork of this Kreivo snapshot, without wallet and provider")
+    parser.add_argument("--binaries", type=Path, default=ROOT / "target/debug",
+                        help="the directory of the api binary")
+    parser.add_argument("--kreivo-snapshot", type=Path, required=True,
+                        help="the snapshot of Kreivo the API forks")
     arguments = parser.parse_args()
     for scenario in (exercise, exercise_multi_milestone, exercise_dispute, exercise_auxiliary):
-        if arguments.kreivo_snapshot:
-            run_on_fork(arguments.binaries.resolve(), arguments.kreivo_snapshot.resolve(), scenario)
-        else:
-            run(arguments.binaries.resolve(), scenario, arguments.provider_binary)
+        run_on_fork(arguments.binaries.resolve(), arguments.kreivo_snapshot.resolve(), scenario)
