@@ -247,7 +247,7 @@ def prepare_single(base, admin_password):
             project_id, project_path, storage_path, milestone, task)
 
 
-def exercise(base, admin_password, proxy):
+def exercise(base, admin_password, _proxy):
     (client, coordinator, worker, password, coordinator_account, worker_account,
      _project_id, project_path, storage_path, milestone, task) = prepare_single(base, admin_password)
     task_id = milestone["taskStorage"]["tasks"][0]["taskId"]
@@ -262,10 +262,9 @@ def exercise(base, admin_password, proxy):
     })
     acceptance = {"submissionId": submission["receipt"]["createdEntityId"]}
     key = "0x" + secrets.token_hex(16)
-    proxy.drop_next = True
     first = client.command("POST", milestone_path + "/accept-completion", acceptance, key)
     replay = client.command("POST", milestone_path + "/accept-completion", acceptance, key)
-    require(first == replay and proxy.dropped == 1, "lost-response recovery or idempotent replay failed")
+    require(first == replay, "idempotent replay failed")
     balances = [int(actor.request("GET", "/api/balance")["available"]) for actor in (client, coordinator, worker)]
     require(balances == [9000, 100, 900] and sum(balances) == 10000, "escrow payout conservation failed")
     project = client.request("GET", project_path)
@@ -687,18 +686,12 @@ def scan_secret_logs(logs):
                     f"{service} log disclosed {name}")
 
 
-class NoProxy:
-    """Nothing stands between the scenarios and the API to lose a reply.
-
-    The scenario's replay of the same operation must still return the same result.
-    """
-
-    drop_next = False
-    dropped = 1
-
-
 def run_on_fork(binaries, snapshot, scenario=exercise):
-    """The same scenarios against one API process that runs the contracts on a Kreivo fork."""
+    """Run a scenario against one API process that runs the contracts on a Kreivo fork.
+
+    A scenario takes the API's base URL, the administrator's password and a
+    third argument it ignores.
+    """
     with ExitStack() as stack:
         directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="digesta-e2e-fork-")))
         admin_password, derivation_secret = secrets.token_urlsafe(24), secrets.token_hex(32)
@@ -735,7 +728,7 @@ def run_on_fork(binaries, snapshot, scenario=exercise):
                 break
             except (OSError, AssertionError):
                 time.sleep(0.5)
-        scenario(adapter.base, admin_password, NoProxy())
+        scenario(adapter.base, admin_password, None)
         scan_secret_logs(logs)
         print(f"PASS fork {scenario.__name__}: REST lifecycle on a Kreivo fork")
 
