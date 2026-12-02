@@ -3,11 +3,12 @@
 ## Unreleased
 
 - Removed the wallet and contract-provider services, their images
-  (`digesta-wallet`, `digesta-contract-provider`), the service token and the
-  provider's dependency policy. The backend is the API on a fork of Kreivo
-  and PostgreSQL: deployments set `KREIVO_URL`, and Compose and the preview
-  run it that way. Their data is not carried over: start with fresh
-  PostgreSQL, data directory and secrets. The contract bundles are in
+  (`digesta-wallet`, `digesta-contract-provider`), their Compose services and
+  secrets, and the provider's dependency policy. Compose, the preview and CI
+  run only the API on a fork of Kreivo with PostgreSQL; deployments set
+  `KREIVO_URL`. Without it the API still starts a mode that expects the
+  removed services and their token, to be removed next. Their data is not
+  carried over: start with fresh PostgreSQL, data directory and secrets. The contract bundles are in
   `bundles/`; `scripts/poc-e2e.py` requires `--kreivo-snapshot`.
 - Continuous integration runs the checks of the API on a fork of Kreivo
   (`scripts/verify.sh fork`), on a snapshot attached to a release.

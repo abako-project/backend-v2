@@ -8,7 +8,10 @@ onboarding key) and the derivation secret, together. Losing the derivation
 secret locks every account: no password derives its device key again.
 
 A backup must include PostgreSQL as well as the data directory and the
-secrets. Copying `DIGESTA_LOCAL_DIR` alone omits the Compose PostgreSQL
+secrets. The API container also needs the Kreivo snapshot file at
+`KREIVO_SNAPSHOT` to start, though a resumed fork does not read it: keep it
+with the deployment, or download the pinned release again (see
+[verification](../../ci/README.md#on-a-fork-of-kreivo)). Copying `DIGESTA_LOCAL_DIR` alone omits the Compose PostgreSQL
 named volume. Follow the coherent backup/restore procedure in the
 [preview operations guide](digesta-backend-preview.md) for that deployment.
 

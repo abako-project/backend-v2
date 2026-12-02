@@ -1,6 +1,6 @@
 # Local development deployment
 
-This Compose stack implements REST-007/008 and ADR-0001. It is a local POC, not a production deployment. Nginx publishes only `127.0.0.1:8088`: `/api/` goes to the API and `/` to an independently built frontend. The API runs the contracts on a fork of Kreivo in its own process and keeps its data in PostgreSQL. There is no Docker socket mount or automatic proxy discovery.
+This Compose stack is a local POC, not a production deployment. Nginx publishes only `127.0.0.1:8088`: `/api/` goes to the API and `/` to an independently built frontend. The API runs the contracts on a fork of Kreivo in its own process and keeps its data in PostgreSQL. There is no Docker socket mount or automatic proxy discovery.
 
 ## Start
 
@@ -8,15 +8,18 @@ An existing environment keeps its database, data directory and secrets together;
 
 Run from the workspace root on Linux with Docker Compose 2.24.4 or newer and a running Docker daemon accessible to your user. Container builds install their own toolchain and wasm-bindgen-cli 0.2.128.
 
-The API needs a snapshot of Kreivo, about 25 MB, made with the `fork_snapshot`
-example of [sube](https://github.com/virto-network/virto-sdk/tree/main/crates/sube);
-[verification](../ci/README.md#on-a-fork-of-kreivo) names the pinned one. It
-also needs two secrets:
+The API needs a snapshot of Kreivo, about 25 MB. Download the pinned one
+([verification](../ci/README.md#on-a-fork-of-kreivo) names its release) and,
+shortly before the first start, bring its clock to today with the `catch_up`
+example of `kreivo`. It also needs two secrets:
 
 ```sh
 export LOCAL_UID="$(id -u)" LOCAL_GID="$(id -g)"
 export DIGESTA_LOCAL_DIR="$(mktemp -d /tmp/digesta-local.XXXXXX)"
-export KREIVO_SNAPSHOT=/path/to/kreivo.snap
+gh release download kreivo-snapshot-41144847 --pattern kreivo-41144847.snap --dir "$DIGESTA_LOCAL_DIR"
+cargo run -p kreivo --all-features --release --locked --example catch_up -- \
+  "$DIGESTA_LOCAL_DIR/kreivo-41144847.snap" "$DIGESTA_LOCAL_DIR/kreivo.snap"
+export KREIVO_SNAPSHOT="$DIGESTA_LOCAL_DIR/kreivo.snap"
 install -d -m 700 "$DIGESTA_LOCAL_DIR/secrets" "$DIGESTA_LOCAL_DIR/data/chain"
 (umask 077
  python3 -c 'import secrets; print(secrets.token_urlsafe(24))' > "$DIGESTA_LOCAL_DIR/secrets/bootstrap-admin-password"
@@ -27,10 +30,15 @@ docker compose -f infra/compose.yaml up --build -d --wait
 
 Keep the directory and its environment variables for later commands. Never place these files in this repository or in a Docker build context. Do not run the backend as root: `LOCAL_UID` and `LOCAL_GID` must identify the owner of these private files and of `data/chain`.
 
-The first start takes a minute or more: the API sets the contracts up and
-brings the fork's clock from the day of the snapshot to today. Later starts
-resume the fork saved under `data/chain`. The `catch_up` example of `kreivo`
-saves a copy of a snapshot whose clock is today, which starts at once.
+Each start brings the fork's clock to today, at 16 to 24 seconds per day it
+is behind; `catch_up` prints how long it took. The first start forks
+`KREIVO_SNAPSHOT` and sets the contracts up; later starts resume the fork
+saved under `data/chain` and catch up only since its last save. A start must
+finish within the API's health check start period, 600 seconds, or Compose
+reports the API unhealthy: catch the snapshot up again if it is more than
+about three weeks old, and expect a fork left stopped for weeks to need the
+same time. The snapshot file must stay at `KREIVO_SNAPSHOT` for the container
+to start, even when the API resumes from `data/chain`.
 
 Open <http://localhost:8088>. The initial administrator username is `admin`; its password is in the private `bootstrap-admin-password` file. Enter it locally into the login form; do not paste it into logs, issues, or chat. No private key is available to browsers.
 
@@ -46,8 +54,9 @@ filesystems where the image supports them.
   account; resetting one of the stores without the others leaves an API that
   refuses to start or accounts that cannot log in. `KREIVO_COMMUNITY` belongs
   to them too: `data/chain` starts again only with the value it was first
-  started with. For a fresh environment, use a new private directory **and** a
-  new Compose project name or PostgreSQL volume.
+  started with. The Compose project is `digesta-kreivo-local`, with its own
+  PostgreSQL volume. For a fresh environment, use a new private directory
+  **and** remove that volume or choose another project name with `-p`.
 - **Sessions last 15 minutes** and end when the API restarts.
 - **A passkey belongs to one host.** Set `WEBAUTHN_RP_ID` to the host of the
   page that uses passkeys and `WEBAUTHN_ORIGIN` to its origin. The API does

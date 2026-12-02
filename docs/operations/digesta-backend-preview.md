@@ -199,17 +199,36 @@ The files in [infra/preview](../../infra/preview/compose.yaml) run the API on
 a fork of Kreivo with PostgreSQL, as the local stack does: a reviewed
 `API_IMAGE` digest, a snapshot of Kreivo on the host (`KREIVO_SNAPSHOT`,
 outside the state directory), the fork's data under `data/chain`, and the
-derivation secret and bootstrap password, which `provision.py` generates:
+derivation secret and bootstrap password, which `provision.py` generates.
+
+Every start brings the fork's clock to today, at 16 to 24 seconds per day it
+is behind, and must finish within the health check's start period, 600
+seconds. Shortly before the first start, catch a copy of the pinned snapshot
+up on a machine with the repository and Rust, then copy it to the server
+([verification](../../ci/README.md#on-a-fork-of-kreivo) names the release):
+
+```bash
+gh release download kreivo-snapshot-41144847 --pattern kreivo-41144847.snap
+cargo run -p kreivo --all-features --release --locked --example catch_up -- \
+  kreivo-41144847.snap kreivo.snap
+scp kreivo.snap digesta:/srv/digesta/kreivo/kreivo.snap   # then make it readable by `digesta`
+```
+
+On the server:
 
 ```bash
 python3 /opt/digesta/preview/provision.py --host dev.abako.xyz \
   --api-image ghcr.io/<repository-owner>/digesta-api@sha256:... \
-  --kreivo-snapshot /srv/digesta/kreivo/kreivo-41144847.snap
+  --kreivo-snapshot /srv/digesta/kreivo/kreivo.snap
 ```
 
-The snapshot must be readable by the `digesta` user. The first start takes
-minutes: the API sets the contracts up and brings the fork's clock to today.
-`KREIVO_COMMUNITY` defaults to 4242, as locally. The running preview's state
+Later starts resume the fork in `data/chain` and catch up only since its last
+save, which follows every command: a preview left stopped for about three
+weeks or more can exceed the start period. The snapshot file must stay at
+`KREIVO_SNAPSHOT` for the API container to start, even though a resumed fork
+does not read it; keep it with the deployment, or download and catch up the
+pinned release again if it is lost. `KREIVO_COMMUNITY` defaults to 4242, as
+locally. The running preview's state
 and secrets cannot be reused: `provision.py` refuses existing state without
 matching secrets and a changed `deployment.env`, so the new deployment needs a
 fresh state directory and PostgreSQL volume. Sessions last 15 minutes, not

@@ -273,7 +273,7 @@ projects newest first and leave undated records last.
 ## Explicit pending decisions — 2026-10-10
 
 - Per-milestone “Specific date” has no independent date/calendar in legacy. Keep the
-  global proposal calendar; the mock stores it independently of operative milestone
+  global proposal calendar; the contracts store it independently of operative milestone
   ISO-week windows. A future per-milestone date needs its own model, persistence and
   agreed scheduling effect. It must not silently inherit the global date.
 - The client and each worker vote independently about the coordinator, with equal

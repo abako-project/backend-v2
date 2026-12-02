@@ -6,15 +6,15 @@ local defaults, tests and release package names use that name.
 ## Published images
 
 Version-tag releases publish `digesta-api` under `ghcr.io/<repository-owner>/`.
-The workflow lowercases the actual GitHub owner; it does not create or rename
-an organization. The current Git remote belongs to `abako-project`, so the
-current destination is `ghcr.io/abako-project/digesta-api` until the
-repository changes ownership. Existing registry packages are not renamed or
-deleted.
+The release workflow derives the namespace from the repository's owner,
+lowercased; it does not create or rename an organization. The repository is
+`digesta-project/digesta-backend-v2`, so the destination is
+`ghcr.io/digesta-project/digesta-api`. Existing registry packages are not
+renamed or deleted.
 
 ## Local environments
 
-Environments use `DIGESTA_LOCAL_DIR`, Compose project `digesta-local`,
+Environments use `DIGESTA_LOCAL_DIR`, Compose project `digesta-kreivo-local`,
 PostgreSQL user `digesta` and database `digesta_adapter`, the session cookie
 `digesta_session` and the frontend setting `window.DIGESTA_API_BASE`, mounted
 at `/etc/digesta/config.js`. Only an environment with a PostgreSQL database,
