@@ -223,8 +223,9 @@ python3 /opt/digesta/preview/provision.py --host dev.abako.xyz \
 ```
 
 Later starts resume the fork in `data/chain` and catch up only since its last
-save, which follows every command: a preview left stopped for about three
-weeks or more can exceed the start period. The snapshot file must stay at
+save, which follows commands, account transactions and the end of sessions:
+a preview stopped, or running with nothing saved, for about three weeks or
+more can exceed the start period. The snapshot file must stay at
 `KREIVO_SNAPSHOT` for the API container to start, even though a resumed fork
 does not read it; keep it with the deployment, or download and catch up the
 pinned release again if it is lost. `KREIVO_COMMUNITY` defaults to 4242, as

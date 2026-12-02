@@ -37,8 +37,7 @@ identity storage. Render terminology as text and icons as library identifiers.
 With `KREIVO_URL` set, the API runs the contracts on a fork of Kreivo in its
 own process ([chain-provider](../../crates/chain-provider/README.md)).
 Compose, the preview and CI run it only that way. Without `KREIVO_URL` the API
-still has a mode that expects the removed wallet and provider services; it is
-to be removed next. For the fork, set these environment variables; only
+expects the removed wallet and provider services, which nothing here runs. For the fork, set these environment variables; only
 `ADAPTER_DATABASE_URL` and `KREIVO_COMMUNITY` are optional:
 
 - `ADAPTER_DATABASE_URL`: PostgreSQL URL for a non-Compose deployment. If unset,

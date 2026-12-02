@@ -69,6 +69,10 @@ def provision(host, api_image, snapshot):
                                 capture_output=True, timeout=30)
         if volume.returncode == 0:
             raise ValueError("existing PostgreSQL volume has no matching secrets")
+    database_password = secret_dir / "postgres-password"
+    adapter_env = secret_dir / "adapter.env"
+    if database_password.exists() != adapter_env.exists():
+        raise ValueError("incomplete database credential set")
     for directory in [state, secret_dir, state / "data", state / "data/chain"]:
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(directory, 0o700)
@@ -82,10 +86,6 @@ def provision(host, api_image, snapshot):
         stat = (secret_dir / name).stat()
         if stat.st_uid != uid or stat.st_mode & 0o077:
             raise ValueError("secret permissions do not match the service account")
-    database_password = secret_dir / "postgres-password"
-    adapter_env = secret_dir / "adapter.env"
-    if database_password.exists() != adapter_env.exists():
-        raise ValueError("incomplete database credential set")
     if not database_password.exists():
         run("docker", "pull", POSTGRES)
         postgres_uid = int(subprocess.check_output(

@@ -58,8 +58,9 @@ month. Make one with the
 `fork_snapshot` example of
 [sube](https://github.com/virto-network/virto-sdk/tree/main/crates/sube),
 attach it to a release with a new tag that does not match `v*.*.*`, and
-change the tag, file name and digest in `verify.yml` and the tag and file name
-above.
+change the tag, file name and digest in `verify.yml`, and the tag and file
+name above, in `infra/README.md` and in
+`docs/operations/digesta-backend-preview.md`.
 
 To run only the end-to-end scenarios after building:
 

@@ -15,7 +15,8 @@ transactions to live Kreivo. See [current capabilities and limits](docs/status.m
 Use Linux, Docker Compose 2.24.4 or newer, and a running Docker daemon. Images build
 their own toolchains. Follow the [Compose startup steps](infra/README.md#start) to
 generate private development secrets and start PostgreSQL, the API on a fork of
-Kreivo and the frontend. They need a snapshot of Kreivo, about 25 MB.
+Kreivo and the frontend. They need a snapshot of Kreivo, about 25 MB, which
+they download with `gh` and bring to today with Rust 1.96.1 on the host.
 Open **http://localhost:8088**. The guide covers login, persistent data and shutdown.
 
 [Development accounts and seeding](docs/operations/local-development.md#local-development-accounts)

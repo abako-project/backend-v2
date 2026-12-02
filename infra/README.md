@@ -6,7 +6,7 @@ This Compose stack is a local POC, not a production deployment. Nginx publishes 
 
 An existing environment keeps its database, data directory and secrets together; see [environment compatibility](../docs/project/digesta-rename.md).
 
-Run from the workspace root on Linux with Docker Compose 2.24.4 or newer and a running Docker daemon accessible to your user. Container builds install their own toolchain and wasm-bindgen-cli 0.2.128.
+Run from the workspace root on Linux with Docker Compose 2.24.4 or newer and a running Docker daemon accessible to your user. Container builds install their own toolchain and wasm-bindgen-cli 0.2.128. Getting the snapshot also needs `gh`, Python 3 and Rust 1.96.1 on the host.
 
 The API needs a snapshot of Kreivo, about 25 MB. Download the pinned one
 ([verification](../ci/README.md#on-a-fork-of-kreivo) names its release) and,
@@ -36,8 +36,9 @@ is behind; `catch_up` prints how long it took. The first start forks
 saved under `data/chain` and catch up only since its last save. A start must
 finish within the API's health check start period, 600 seconds, or Compose
 reports the API unhealthy: make a new caught-up copy when the one you have
-is more than about three weeks behind, and expect a fork left stopped for
-weeks to need the same time. The snapshot file must stay at `KREIVO_SNAPSHOT` for the container
+is more than about three weeks behind. The fork is saved after commands,
+account transactions and the end of sessions, so one that was stopped, or
+running with nothing saved, for weeks catches up as long. The snapshot file must stay at `KREIVO_SNAPSHOT` for the container
 to start, even when the API resumes from `data/chain`.
 
 Open <http://localhost:8088>. The initial administrator username is `admin`; its password is in the private `bootstrap-admin-password` file. Enter it locally into the login form; do not paste it into logs, issues, or chat. No private key is available to browsers.
