@@ -131,8 +131,8 @@ pub struct Event {
 /// A transaction the chain finalized, whether or not its dispatch succeeded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Receipt {
-    /// Hash of the finalized block that includes it, as `0x` hex.
-    pub block: String,
+    /// Hash of the finalized block that includes it.
+    pub block: [u8; 32],
     /// Its position in that block.
     pub index: u32,
     /// The dispatch error, if the call failed after being included. Fees are
@@ -155,21 +155,18 @@ impl Receipt {
 /// Clones share the secret, which is wiped when the last one is dropped.
 #[derive(Clone)]
 pub struct Key {
-    pair: Arc<libwallet::any::Pair>,
+    pair: Arc<libwallet::sr25519::Pair>,
     account: AccountId32,
 }
 
 impl Key {
     /// The key of a 32-byte seed.
     pub fn from_seed(seed: &Zeroizing<[u8; 32]>) -> Result<Self> {
-        let unusable = || Error::Invalid("unusable key seed".into());
-        let pair = <libwallet::any::Pair as Pair>::from_bytes(seed.as_slice())
-            .filter(|pair| matches!(pair, libwallet::any::Pair::Sr25519(_)))
-            .ok_or_else(unusable)?;
-        let public = <[u8; 32]>::try_from(pair.public().as_ref()).map_err(|_| unusable())?;
+        let pair = <libwallet::sr25519::Pair as Pair>::from_bytes(seed.as_slice())
+            .ok_or_else(|| Error::Invalid("unusable key seed".into()))?;
         Ok(Self {
+            account: AccountId32::from_bytes(pair.public()),
             pair: Arc::new(pair),
-            account: AccountId32::from_bytes(public),
         })
     }
 
@@ -181,13 +178,10 @@ impl Key {
 
     /// Sign `bytes` with this key.
     pub async fn sign(&self, bytes: &[u8]) -> Result<[u8; 64]> {
-        let signature = self
-            .pair
+        self.pair
             .sign_msg(bytes)
             .await
-            .map_err(|error| Error::Invalid(format!("the key did not sign: {error}")))?;
-        <[u8; 64]>::try_from(signature.as_ref())
-            .map_err(|_| Error::Invalid("the key's signature is not 64 bytes".into()))
+            .map_err(|error| Error::Invalid(format!("the key did not sign: {error}")))
     }
 }
 

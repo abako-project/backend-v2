@@ -123,7 +123,7 @@ impl State {
         let head = self.head().await?;
         Ok(self
             .sube
-            .runtime_call_at(&hex0x(&head.hash), function, &hex0x(parameters))
+            .runtime_call_at(&head.hash, function, &hex0x(parameters))
             .await?)
     }
 
@@ -156,7 +156,8 @@ impl State {
             // Included, but its events could not be read: the outcome is not known.
             DispatchOutcome::Unknown => {
                 return Err(Error::Decode(format!(
-                    "events of {block}#{index}: {}",
+                    "events of {}#{index}: {}",
+                    hex0x(&block),
                     receipt.events_error.unwrap_or_default()
                 )));
             }
