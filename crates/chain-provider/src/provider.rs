@@ -72,7 +72,6 @@ fn community_account(id: u16) -> Account {
 /// passed: it ran out of gas or of balance for its storage deposit.
 const FAILED_ON_CHAIN: &str = "call_failed_on_chain";
 /// The longest stretch the fork's clock is moved in one request.
-const CLOCK_STEP_MS: u64 = 24 * 60 * 60 * 1000;
 /// A session is not handed out again once it has less than this left.
 const REUSE_ABOVE_MS: u64 = 10 * 60 * 1000;
 
@@ -280,15 +279,8 @@ impl Provider {
         let chain = Chain::connect(&format!("fork:{}", source.display())).await?;
         let info = chain.info().await?;
         let onboarding = load_or_create_key(&config.data_dir.join("onboarding.seed"))?;
-        // A snapshot is as old as the day it was taken. The runtime works
-        // through every relay block the clock skips: go a day at a time.
-        let now = now_ms()?;
-        let mut at = chain.mock().read(|reader| reader.timestamp()).await??;
-        while at + CLOCK_STEP_MS < now {
-            at += CLOCK_STEP_MS;
-            chain.mock().follow_clock(at).await?;
-        }
-        chain.mock().follow_clock(now).await?;
+        // A snapshot is as old as the day it was taken.
+        chain.mock().catch_up(now_ms()?).await?;
         let operator = chain
             .enrollment(UserId::of(&config.operator_user))
             .await?

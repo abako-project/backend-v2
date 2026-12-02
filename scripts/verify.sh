@@ -29,12 +29,17 @@ case "${1:-app}" in
     for tool in cargo python3 initdb pg_ctl psql; do
       command -v "$tool" >/dev/null || { echo "Required command missing: $tool (see ci/README.md)" >&2; exit 1; }
     done
+    # Every start of a fork brings its clock to today. Do it once, on a copy.
+    caught_up="$(mktemp -d)"
+    trap 'rm -r "$caught_up"' EXIT
+    cargo run -p kreivo --all-features --release --locked --example catch_up -- "$(realpath "$KREIVO_FORK_SNAPSHOT")" "$caught_up/kreivo.snap"
+    export KREIVO_FORK_SNAPSHOT="$caught_up/kreivo.snap"
     cargo test -p kreivo --all-features --release --locked -- --include-ignored
     cargo test -p chain-provider --features fork --release --locked -- --include-ignored
     python3 scripts/test_postgres.py cargo test -p api --release --locked -- --ignored on_a_fork
     cargo build -p api --release --locked
     target_dir="$(cargo metadata --no-deps --format-version 1 --locked | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
-    python3 scripts/poc-e2e.py --binaries "$target_dir/release" --kreivo-snapshot "$KREIVO_FORK_SNAPSHOT"
+    env -u KREIVO_COMMUNITY python3 scripts/poc-e2e.py --binaries "$target_dir/release" --kreivo-snapshot "$KREIVO_FORK_SNAPSHOT"
     KREIVO_COMMUNITY=4242 python3 scripts/poc-e2e.py --binaries "$target_dir/release" --kreivo-snapshot "$KREIVO_FORK_SNAPSHOT"
     ;;
   contract-provider)
