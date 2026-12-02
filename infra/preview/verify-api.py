@@ -90,11 +90,11 @@ def verify(base, origin, identity_file, internal_http=False):
                     "restored operation missing")
     workers = actor.request("GET", "/api/workers")
     poc.require(any(worker["account"] == identity["accountId"] for worker in workers),
-                "signed worker state missing")
+                "worker state missing")
     fresh = actor.command("PUT", "/api/workers/me/qualifications",
                           {"qualifications": payload["qualifications"]})
     identity["lastVerifiedOperationId"] = fresh["operationId"]
-    print("PASS: CSRF denial, signed provider operation completion and persisted worker")
+    print("PASS: CSRF denial, operation completion on the fork and persisted worker")
 
     first = actor.first_sse_after(0)
     replay = actor.first_sse_after(0)

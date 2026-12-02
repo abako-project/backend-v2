@@ -29,7 +29,7 @@ def verify_compose():
     args = ["docker", "compose", "-f", str(INFRA / "compose.yaml")]
     config = json.loads(run(*args, "config", "--format", "json", env=env).stdout)
     services = config["services"]
-    assert config["name"] == "digesta-local"
+    assert config["name"] == "digesta-kreivo-local"
     assert set(services) == {"api", "frontend", "gateway", "postgres"}
     assert {name for name, svc in services.items() if svc.get("ports")} == {"gateway"}
     assert services["gateway"]["ports"][0]["host_ip"] == "127.0.0.1"

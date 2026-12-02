@@ -49,31 +49,33 @@ def provision(host, api_image, snapshot):
     stat = snapshot.stat()
     if stat.st_uid != uid and not stat.st_mode & 0o004:
         raise ValueError("the service account cannot read the Kreivo snapshot")
-    for directory in [state, state / "secrets", state / "data", state / "data/chain"]:
-        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(directory, 0o700)
-        os.chown(directory, uid, gid)
     settings = (f"DIGESTA_PROJECT_NAME=digesta-preview\nDIGESTA_UID={uid}\nDIGESTA_GID={gid}\n"
                 f"DIGESTA_STATE_DIR={state}\nPREVIEW_HOST={host}\n"
                 f"API_IMAGE={api_image}\nKREIVO_SNAPSHOT={snapshot}\n"
                 f"ALLOWED_ORIGINS=https://{host},https://web.dev.abako.xyz\nADAPTER_HOST_PORT=4080\n")
     env_file = root / "deployment.env"
-    if env_file.exists():
-        if env_file.read_text() != settings:
-            raise ValueError("existing deployment settings differ; refusing an implicit reconfiguration")
-    else:
-        private_write(env_file, settings)
+    if env_file.exists() and env_file.read_text() != settings:
+        raise ValueError("existing deployment settings differ; refusing an implicit reconfiguration")
+    # Refuse before creating or changing anything under the state directory.
     secret_dir = state / "secrets"
     existing = [(secret_dir / name).exists() for name in EXPECTED]
     if any(existing) and not all(existing):
         raise ValueError("incomplete secret set; refusing rotation")
     if not any(existing):
-        if any(path.is_file() for path in (state / "data").rglob("*")):
+        data = state / "data"
+        if data.exists() and any(path.is_file() for path in data.rglob("*")):
             raise ValueError("existing application state has no matching secrets")
         volume = subprocess.run(["docker", "volume", "inspect", "digesta-preview_adapter-postgres-data"],
                                 capture_output=True, timeout=30)
         if volume.returncode == 0:
             raise ValueError("existing PostgreSQL volume has no matching secrets")
+    for directory in [state, secret_dir, state / "data", state / "data/chain"]:
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(directory, 0o700)
+        os.chown(directory, uid, gid)
+    if not env_file.exists():
+        private_write(env_file, settings)
+    if not any(existing):
         for name, generate in EXPECTED.items():
             private_write(secret_dir / name, generate() + "\n", uid, gid)
     for name in EXPECTED:

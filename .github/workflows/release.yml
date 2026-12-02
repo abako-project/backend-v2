@@ -1,4 +1,4 @@
-# Publishes backend images to GHCR when a version tag on master is pushed.
+# Publishes the API image to GHCR when a version tag on master is pushed.
 # Actions are pinned to full commit SHAs; the trailing comment names the release.
 name: Release
 

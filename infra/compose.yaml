@@ -1,4 +1,4 @@
-name: digesta-local
+name: digesta-kreivo-local
 
 x-backend: &backend
   user: "${LOCAL_UID:?Set LOCAL_UID to your non-root user ID}:${LOCAL_GID:?Set LOCAL_GID to your group ID}"
