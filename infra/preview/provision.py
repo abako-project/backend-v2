@@ -11,11 +11,13 @@ import subprocess
 
 
 POSTGRES = "postgres@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24"
-EXPECTED = ["master-key.hex", "root-seed.hex", "root-account.hex", "service-token", "bootstrap-admin-password"]
+# The derivation secret and the administrator's first password, generated once.
+EXPECTED = {"derivation-secret": lambda: secrets.token_hex(32),
+            "bootstrap-admin-password": lambda: secrets.token_urlsafe(24)}
 
 
 def run(*args, **kwargs):
-    return subprocess.run(args, check=True, timeout=600, **kwargs)
+    return subprocess.run(args, check=True, timeout=960, **kwargs)
 
 
 def private_write(path, value, uid=0, gid=0):
@@ -24,10 +26,11 @@ def private_write(path, value, uid=0, gid=0):
     os.chown(path, uid, gid)
 
 
-def provision(host, api_image, wallet_image, provider_image):
-    for image in (api_image, wallet_image, provider_image):
-        if not re.fullmatch(r"[A-Za-z0-9._/:-]+@sha256:[0-9a-f]{64}", image):
-            raise ValueError("backend images must be reviewed immutable digests")
+def provision(host, api_image, snapshot):
+    if not re.fullmatch(r"[A-Za-z0-9._/:-]+@sha256:[0-9a-f]{64}", api_image):
+        raise ValueError("the API image must be a reviewed immutable digest")
+    if not snapshot.is_absolute() or not snapshot.is_file() or not re.fullmatch(r"[A-Za-z0-9._/-]+", str(snapshot)):
+        raise ValueError("the Kreivo snapshot must be an existing file with an absolute, plain path")
     if os.geteuid() != 0 or host != "dev.abako.xyz":
         raise ValueError("run as root on the approved host for the selected preview origin")
     root = Path("/opt/digesta/preview")
@@ -43,13 +46,16 @@ def provision(host, api_image, wallet_image, provider_image):
     uid, gid = account.pw_uid, account.pw_gid
     if uid == 0 or gid == 0:
         raise ValueError("application service identity must be non-root")
-    for directory in [state, state / "secrets", state / "data", state / "data/custody", state / "data/contracts"]:
+    stat = snapshot.stat()
+    if stat.st_uid != uid and not stat.st_mode & 0o004:
+        raise ValueError("the service account cannot read the Kreivo snapshot")
+    for directory in [state, state / "secrets", state / "data", state / "data/chain"]:
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(directory, 0o700)
         os.chown(directory, uid, gid)
     settings = (f"DIGESTA_PROJECT_NAME=digesta-preview\nDIGESTA_UID={uid}\nDIGESTA_GID={gid}\n"
                 f"DIGESTA_STATE_DIR={state}\nPREVIEW_HOST={host}\n"
-                f"API_IMAGE={api_image}\nWALLET_IMAGE={wallet_image}\nCONTRACT_PROVIDER_IMAGE={provider_image}\n"
+                f"API_IMAGE={api_image}\nKREIVO_SNAPSHOT={snapshot}\n"
                 f"ALLOWED_ORIGINS=https://{host},https://web.dev.abako.xyz\nADAPTER_HOST_PORT=4080\n")
     env_file = root / "deployment.env"
     if env_file.exists():
@@ -68,11 +74,8 @@ def provision(host, api_image, wallet_image, provider_image):
                                 capture_output=True, timeout=30)
         if volume.returncode == 0:
             raise ValueError("existing PostgreSQL volume has no matching secrets")
-        run("docker", "pull", wallet_image)
-        run("docker", "run", "--rm", "--network", "none", "--user", f"{uid}:{gid}",
-            "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
-            "--mount", f"type=bind,src={secret_dir},dst=/secrets", wallet_image,
-            "init-dev-secrets", "/secrets")
+        for name, generate in EXPECTED.items():
+            private_write(secret_dir / name, generate() + "\n", uid, gid)
     for name in EXPECTED:
         stat = (secret_dir / name).stat()
         if stat.st_uid != uid or stat.st_mode & 0o077:
@@ -91,7 +94,8 @@ def provision(host, api_image, wallet_image, provider_image):
     command = ["docker", "compose", "--env-file", str(env_file), "-f", str(root / "compose.yaml")]
     run(*command, "config", "--quiet")
     run(*command, "pull")
-    run(*command, "up", "--detach", "--wait", "--wait-timeout", "180")
+    # The first start sets the contracts up and brings the fork's clock to today.
+    run(*command, "up", "--detach", "--wait", "--wait-timeout", "900")
     run(*command, "ps")
     print("Preview provisioned with isolated state and private credentials.")
 
@@ -100,7 +104,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", required=True)
     parser.add_argument("--api-image", required=True)
-    parser.add_argument("--wallet-image", required=True)
-    parser.add_argument("--provider-image", required=True)
+    parser.add_argument("--kreivo-snapshot", type=Path, required=True,
+                        help="the snapshot of Kreivo the API forks at its first start")
     arguments = parser.parse_args()
-    provision(arguments.host, arguments.api_image, arguments.wallet_image, arguments.provider_image)
+    provision(arguments.host, arguments.api_image, arguments.kreivo_snapshot)

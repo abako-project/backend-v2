@@ -14,7 +14,7 @@ STATE = Path("/srv/digesta/preview")
 
 
 def run(*args, **kwargs):
-    return subprocess.run(args, check=True, timeout=240, **kwargs)
+    return subprocess.run(args, check=True, timeout=660, **kwargs)
 
 
 def volume_path(name):
@@ -39,15 +39,14 @@ def verify_restore():
     run(*active, "stop", "--timeout", "30")
     try:
         statuses = json.loads(subprocess.check_output(["docker", "inspect",
-            "digesta-preview-api-1", "digesta-preview-wallet-1",
-            "digesta-preview-contract-provider-1", "digesta-preview-postgres-1"], timeout=30))
+            "digesta-preview-api-1", "digesta-preview-postgres-1"], timeout=30))
         if any(container["State"]["Running"] for container in statuses):
             raise ValueError("candidate must be fully stopped for a coherent backup")
         run("tar", "--numeric-owner", "-cpf", str(backup / "state.tar"), "-C", str(STATE), "data", "secrets")
         mount = volume_path("digesta-preview_adapter-postgres-data")
         run("tar", "--numeric-owner", "-cpf", str(backup / "postgres.tar"), "-C", str(mount), ".")
     finally:
-        run(*active, "up", "--detach", "--wait", "--wait-timeout", "180")
+        run(*active, "up", "--detach", "--wait", "--wait-timeout", "600")
     print("Coherent offline backup saved:", backup)
 
     project = "digesta-restore-" + token
@@ -68,12 +67,12 @@ def verify_restore():
         if any(mount.iterdir()):
             raise ValueError("restore volume must be new and empty")
         run("tar", "--same-owner", "-xpf", str(backup / "postgres.tar"), "-C", str(mount))
-        run(*restored, "up", "--detach", "--wait", "--wait-timeout", "180")
+        run(*restored, "up", "--detach", "--wait", "--wait-timeout", "600")
         origin = "https://" + settings["PREVIEW_HOST"]
         run("python3", str(ROOT / "verify-api.py"), "--base-url", "http://127.0.0.1:4081",
             "--origin", origin, "--identity-file", str(clone_state / "secrets/smoke-identity.json"),
             "--internal-http")
-        print("PASS: restored identity, encrypted wallet/provider state, operation and SSE history")
+        print("PASS: restored identity, fork state, operation and SSE history")
     finally:
         run(*restored, "stop", "--timeout", "30")
     result = {"backup": str(backup), "restoreProject": project,

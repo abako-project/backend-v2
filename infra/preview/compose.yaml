@@ -34,51 +34,6 @@ services:
       retries: 12
     logging: *logging
 
-  wallet:
-    <<: *backend
-    image: ${WALLET_IMAGE:?Set WALLET_IMAGE to a reviewed digest}
-    environment:
-      BIND_ADDR: 0.0.0.0:8081
-      CUSTODY_DATABASE_URL: sqlite:///data/custody.sqlite?mode=rwc
-      CUSTODY_MASTER_KEY_FILE: /run/secrets/master-key.hex
-      CUSTODY_ROOT_SEED_FILE: /run/secrets/root-seed.hex
-      INTERNAL_SERVICE_TOKEN_FILE: /run/secrets/service-token
-    secrets: [master-key.hex, root-seed.hex, service-token]
-    volumes:
-      - type: bind
-        source: ${DIGESTA_STATE_DIR:?Set DIGESTA_STATE_DIR}/data/custody
-        target: /data
-        bind: {create_host_path: false}
-    networks: [backend]
-    healthcheck:
-      test: [CMD, curl, --fail, --silent, --output, /dev/null, http://127.0.0.1:8081/health]
-      interval: 5s
-      timeout: 3s
-      start_period: 15s
-      retries: 12
-
-  contract-provider:
-    <<: *backend
-    image: ${CONTRACT_PROVIDER_IMAGE:?Set CONTRACT_PROVIDER_IMAGE to a reviewed digest}
-    environment:
-      BIND_ADDR: 0.0.0.0:8082
-      CONTRACT_DATABASE_PATH: /data/contracts.sqlite
-      MOCK_ROOT_ACCOUNT_FILE: /run/secrets/root-account.hex
-      INTERNAL_SERVICE_TOKEN_FILE: /run/secrets/service-token
-    secrets: [root-account.hex, service-token]
-    volumes:
-      - type: bind
-        source: ${DIGESTA_STATE_DIR:?Set DIGESTA_STATE_DIR}/data/contracts
-        target: /data
-        bind: {create_host_path: false}
-    networks: [backend]
-    healthcheck:
-      test: [CMD, curl, --fail, --silent, --output, /dev/null, http://127.0.0.1:8082/health]
-      interval: 5s
-      timeout: 3s
-      start_period: 15s
-      retries: 12
-
   api:
     <<: *backend
     image: ${API_IMAGE:?Set API_IMAGE to a reviewed digest}
@@ -86,9 +41,11 @@ services:
     environment:
       BIND_ADDR: 0.0.0.0:8080
       OPENAPI_PATH: /app/contracts/openapi.json
-      CUSTODY_URL: http://wallet:8081
-      MOCK_PROVIDER_URL: http://contract-provider:8082
-      INTERNAL_SERVICE_TOKEN_FILE: /run/secrets/service-token
+      KREIVO_URL: fork:/run/kreivo/kreivo.snap
+      KREIVO_DATA_DIR: /data
+      KREIVO_CONTRACTS_DIR: /app/bundles
+      DERIVATION_SECRET_FILE: /run/secrets/derivation-secret
+      KREIVO_COMMUNITY: ${KREIVO_COMMUNITY:-4242}
       BOOTSTRAP_ADMIN_USERNAME: admin
       BOOTSTRAP_ADMIN_PASSWORD_FILE: /run/secrets/bootstrap-admin-password
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:?Set exact ALLOWED_ORIGINS}
@@ -97,18 +54,27 @@ services:
       COOKIE_SECURE: "true"
       ENABLE_MOCK_FUNDING: "false"
       DISPUTE_CHANNEL_ALLOW_PARTICIPANTS: "false"
-    secrets: [service-token, bootstrap-admin-password]
+    secrets: [derivation-secret, bootstrap-admin-password]
+    volumes:
+      - type: bind
+        source: ${DIGESTA_STATE_DIR:?Set DIGESTA_STATE_DIR}/data/chain
+        target: /data
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${KREIVO_SNAPSHOT:?Set KREIVO_SNAPSHOT to a snapshot of Kreivo}
+        target: /run/kreivo/kreivo.snap
+        read_only: true
+        bind: {create_host_path: false}
     ports: ["127.0.0.1:${ADAPTER_HOST_PORT:-4080}:8080"]
     networks: [edge, backend]
     depends_on:
       postgres: {condition: service_healthy}
-      wallet: {condition: service_healthy}
-      contract-provider: {condition: service_healthy}
     healthcheck:
       test: [CMD, curl, --fail, --silent, --output, /dev/null, http://127.0.0.1:8080/ready]
       interval: 5s
       timeout: 3s
-      start_period: 15s
+      # The first start sets the contracts up and brings the fork's clock to today.
+      start_period: 600s
       retries: 12
 
 networks:
@@ -121,13 +87,7 @@ volumes:
 secrets:
   postgres-password:
     file: ${DIGESTA_STATE_DIR:?Set DIGESTA_STATE_DIR}/secrets/postgres-password
-  master-key.hex:
-    file: ${DIGESTA_STATE_DIR:?Set DIGESTA_STATE_DIR}/secrets/master-key.hex
-  root-seed.hex:
-    file: ${DIGESTA_STATE_DIR:?Set DIGESTA_STATE_DIR}/secrets/root-seed.hex
-  root-account.hex:
-    file: ${DIGESTA_STATE_DIR:?Set DIGESTA_STATE_DIR}/secrets/root-account.hex
-  service-token:
-    file: ${DIGESTA_STATE_DIR:?Set DIGESTA_STATE_DIR}/secrets/service-token
+  derivation-secret:
+    file: ${DIGESTA_STATE_DIR:?Set DIGESTA_STATE_DIR}/secrets/derivation-secret
   bootstrap-admin-password:
     file: ${DIGESTA_STATE_DIR:?Set DIGESTA_STATE_DIR}/secrets/bootstrap-admin-password
