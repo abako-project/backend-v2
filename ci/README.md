@@ -64,13 +64,15 @@ where every account is in a community whose usage subscription pays its fees.
 The checks build in release mode: the fork runs Kreivo's runtime in an
 interpreter.
 
-Catching up takes about 16 seconds per day of the snapshot's age, measured on
-a laptop. Replace the pinned snapshot after a runtime upgrade of Kreivo, and
-when catching up gets slow: about every two months. Make one with the
+Catching up takes 16 to 24 seconds per day of the snapshot's age, measured on
+a laptop; the example prints how long it took. Replace the pinned snapshot
+after a runtime upgrade of Kreivo, and when catching up gets slow: about every
+month. Make one with the
 `fork_snapshot` example of
 [sube](https://github.com/virto-network/virto-sdk/tree/main/crates/sube),
 attach it to a release with a new tag that does not match `v*.*.*`, and
-change the tag, file name and digest in `verify.yml`.
+change the tag, file name and digest in `verify.yml` and the tag and file name
+above.
 
 ## Embedded contract provider
 
@@ -127,8 +129,8 @@ Their installation does not run those checks or establish coverage evidence.
 ## GitHub Actions and delivery
 
 [Verify](../.github/workflows/verify.yml) runs `scripts/verify.sh app` and, in
-its `fork` job, `scripts/verify.sh fork` for pull requests and pushes to `master`. It is also the reusable verification job called
-by [Release](../.github/workflows/release.yml). CI installs native PostgreSQL
+its `fork` job, `scripts/verify.sh fork` for pull requests and pushes to
+`master`. It is also the reusable verification job called by [Release](../.github/workflows/release.yml). CI installs native PostgreSQL
 server tools and the same pinned Rust toolchain/target; it requires no agent
 bootstrap or model credentials. Third-party actions remain SHA-pinned, checkout
 credentials are not persisted, and verification has read-only repository access.

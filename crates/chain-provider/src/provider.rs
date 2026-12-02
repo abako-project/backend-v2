@@ -71,7 +71,6 @@ fn community_account(id: u16) -> Account {
 /// The code of a command the chain included and failed after its dry-run
 /// passed: it ran out of gas or of balance for its storage deposit.
 const FAILED_ON_CHAIN: &str = "call_failed_on_chain";
-/// The longest stretch the fork's clock is moved in one request.
 /// A session is not handed out again once it has less than this left.
 const REUSE_ABOVE_MS: u64 = 10 * 60 * 1000;
 
