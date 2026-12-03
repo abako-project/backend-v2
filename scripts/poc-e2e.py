@@ -721,13 +721,15 @@ def stop_the_provider_mid_command(base, admin_password, api):
         worker.request("POST", "/api/catalog/skill-requests", {"name": name, "roleIds": [3]}, 202,
                        {"Idempotency-Key": key})
         require(api.exited(60) not in (None, 0), "the API did not exit after an unsaved command")
-        require(api.logged(b"the provider stopped") and api.logged(b"the chain stopped"),
-                "the API exited for another reason than its chain's stop")
+        require(api.logged(b"the chain changed and was not saved") and api.logged(b"the chain stopped"),
+                "the API exited for another reason than an unsaved command")
     finally:
         api.chain.chmod(0o700)
     api.start()
     # A restart ends every session: the command, sent again, is refused
     # unless the worker logged in again first. Either way it ran at most once.
+    # Logging in a little later, as a person would, makes the refusal usual.
+    time.sleep(5)
     worker.authenticate("/api/auth/login", {"username": username, "password": password})
     deadline = time.monotonic() + 120
     while True:
@@ -736,11 +738,19 @@ def stop_the_provider_mid_command(base, admin_password, api):
             break
         require(time.monotonic() < deadline, f"the command did not settle: {operation['status']}")
         time.sleep(0.2)
-    mine = [item for item in worker.request("GET", "/api/catalog/skill-requests/me")
-            if item["name"] == name]
+    requests = worker.request("GET", "/api/catalog/skill-requests/me")
+    mine = [item for item in requests if item["name"] == name]
     ran = operation["status"] == "Finalized"
-    require(len(mine) == (1 if ran else 0),
+    require(len(requests) == len(mine) == (1 if ran else 0),
             f"the command ran {len(mine)} times, and its operation is {operation['status']}")
+    if ran:
+        receipt = operation["receipt"]
+        require(receipt["outcome"]["type"] == "Success"
+                and receipt["createdEntityId"] == mine[0]["requestId"],
+                "the receipt is not of the request that was made")
+    else:
+        require(operation["status"] == "Rejected" and api.logged(b"session_expired"),
+                f"the command was refused for another reason than its ended session: {operation}")
     # The account is not blocked: the next command runs.
     worker.command("POST", "/api/catalog/skill-requests",
                    {"name": "After restart " + secrets.token_hex(4), "roleIds": [3]})
@@ -749,7 +759,7 @@ def stop_the_provider_mid_command(base, admin_password, api):
 
 
 class Api:
-    """The API process of a scenario, which a scenario may stop and start again."""
+    """The API process of a scenario, which a scenario may start again after it exits."""
 
     def __init__(self, stack, binaries, environment, log, chain):
         self.stack, self.binaries, self.environment, self.log = stack, binaries, environment, log
@@ -777,9 +787,7 @@ class Api:
         """Whether the API's log, over all its starts, holds `text`."""
         self.log.flush()
         self.log.seek(0)
-        found = text in self.log.read()
-        self.log.seek(0, os.SEEK_END)
-        return found
+        return text in self.log.read()
 
     def exited(self, seconds):
         """The API's exit code, once it exits within `seconds`; None if it runs on."""
@@ -793,7 +801,7 @@ def run_on_fork(binaries, snapshot, scenario=exercise):
     """Run a scenario against one API process that runs the contracts on a Kreivo fork.
 
     A scenario takes the API's base URL, the administrator's password and the
-    API process, which it may stop and start again.
+    API process, which it may start again after it exits.
     """
     with ExitStack() as stack:
         directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="digesta-e2e-fork-")))
@@ -803,7 +811,8 @@ def run_on_fork(binaries, snapshot, scenario=exercise):
         Client.secret_markers = (("bootstrap-admin-password", admin_password.encode()),
                                  ("derivation-secret", derivation_secret.encode()))
         logs = []
-        log = stack.enter_context(tempfile.TemporaryFile())
+        # Appended to, so that reading it while the API runs moves no write.
+        log = stack.enter_context(tempfile.TemporaryFile("a+b"))
         logs.append(("api", log))
         chain = directory / "chain"
         api = Api(stack, binaries, {
