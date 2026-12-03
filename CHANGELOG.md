@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Continuous integration runs the checks of the API on a fork of Kreivo
+  (`scripts/verify.sh fork`), on a snapshot attached to a release.
 - Added a mode in which the API runs the contracts on an in-process fork of
   Kreivo, without the wallet and provider services. Set
   `KREIVO_URL`; see `services/api/README.md` and `infra/README.md`. Users are

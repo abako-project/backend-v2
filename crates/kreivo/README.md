@@ -77,11 +77,20 @@ cargo clippy -p kreivo --all-targets --all-features -- -D warnings
 ```
 
 The fork tests need a full-state snapshot of Kreivo, about 25 MB, so they are
-ignored by default. Make one with sube's `fork_snapshot` example, then:
+ignored by default. Use the one continuous integration pins (see
+`ci/README.md`) or make one with sube's `fork_snapshot` example, then:
 
 ```sh
 KREIVO_FORK_SNAPSHOT=/path/to/kreivo.snap \
   cargo test -p kreivo --all-features --release -- --include-ignored
+```
+
+Every fork a test starts brings its clock from the snapshot's day to today,
+about 20 seconds per day of age. The `catch_up` example saves a copy that is
+current, for the tests to start from:
+
+```sh
+cargo run -p kreivo --all-features --release --example catch_up -- kreivo.snap current.snap
 ```
 
 They deploy the pinned Dao and Project artifacts from

@@ -96,8 +96,9 @@ too.
 - The chain's time can run ahead of the wall clock after a burst of
   transactions, and receipts carry the chain's time.
 - A login with a passkey is for one passkey, the one registered last.
-- The first start takes about a minute with a week-old snapshot: the runtime's
-  scheduler works through every relay block the clock skips.
+- The first start takes about 20 seconds per day of the snapshot's age: the
+  runtime's scheduler works through every relay block the clock skips. The
+  `catch_up` example of `kreivo` saves a copy that starts at once.
 
 ## Verification
 

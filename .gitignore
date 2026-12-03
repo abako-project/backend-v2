@@ -25,3 +25,5 @@ worktrees/
 /digesta-web/
 # Keep the existing checkout ignored until it is moved separately.
 /abako-web/
+# Snapshots of Kreivo, about 25 MB each.
+*.snap

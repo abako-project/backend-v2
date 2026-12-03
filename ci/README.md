@@ -43,28 +43,36 @@ separate walkthrough.
 
 ## On a fork of Kreivo
 
-The checks of the API on a fork need a snapshot of Kreivo, about
-25 MB, which is not in the repository, so `scripts/verify.sh app` and
-continuous integration do not run them: their tests are ignored without it.
-Make a snapshot with the `fork_snapshot` example of
-[sube](https://github.com/virto-network/virto-sdk/tree/main/crates/sube), then:
+The checks of the API on a fork need a snapshot of Kreivo, about 25 MB,
+which is not in the repository. Without one their tests are ignored, so
+`scripts/verify.sh app` does not run them. Continuous integration runs them in
+the `fork` job, on the snapshot attached to the release that `verify.yml`
+names, after checking its SHA-256. To run them locally, give the snapshot's
+path:
 
 ```sh
-export KREIVO_FORK_SNAPSHOT=/path/to/kreivo.snap
-cargo test -p kreivo --all-features --release --locked -- --include-ignored
-cargo test -p chain-provider --features fork --release --locked -- --include-ignored
-python3 scripts/test_postgres.py cargo test -p api --release --locked -- --ignored on_a_fork
-cargo build -p api --release --locked
-python3 scripts/poc-e2e.py --binaries target/release --kreivo-snapshot "$KREIVO_FORK_SNAPSHOT"
-KREIVO_COMMUNITY=4242 python3 scripts/poc-e2e.py --binaries target/release --kreivo-snapshot "$KREIVO_FORK_SNAPSHOT"
+gh release download kreivo-snapshot-41144847 --pattern kreivo-41144847.snap
+export KREIVO_FORK_SNAPSHOT=$PWD/kreivo-41144847.snap
+bash scripts/verify.sh fork
 ```
 
-The last line runs the scenarios with every account in a community whose
-usage subscription pays its fees.
+`scripts/verify.sh fork` brings a copy of the snapshot's clock to today with
+the `catch_up` example of `kreivo`, so that each fork it starts does not.
+Then it runs the fork tests of `kreivo`, `chain-provider` and `api`, and the
+end-to-end scenarios twice: as they are, and with `KREIVO_COMMUNITY=4242`,
+where every account is in a community whose usage subscription pays its fees.
+The checks build in release mode: the fork runs Kreivo's runtime in an
+interpreter.
 
-Use a release build: the fork runs Kreivo's runtime in an interpreter. Each
-start of a fork brings its clock from the day of the snapshot to today, which
-takes about a minute with a week-old snapshot.
+Catching up takes 16 to 24 seconds per day of the snapshot's age, measured on
+a laptop; the example prints how long it took. Replace the pinned snapshot
+after a runtime upgrade of Kreivo, and when catching up gets slow: about every
+month. Make one with the
+`fork_snapshot` example of
+[sube](https://github.com/virto-network/virto-sdk/tree/main/crates/sube),
+attach it to a release with a new tag that does not match `v*.*.*`, and
+change the tag, file name and digest in `verify.yml` and the tag and file name
+above.
 
 ## Embedded contract provider
 
@@ -118,9 +126,10 @@ Their installation does not run those checks or establish coverage evidence.
 
 ## GitHub Actions and delivery
 
-[Verify](../.github/workflows/verify.yml) runs `scripts/verify.sh app` and
-`scripts/verify.sh dependencies` for pull requests and pushes to `master`. It is also the reusable verification job called
-by [Release](../.github/workflows/release.yml). CI installs native PostgreSQL
+[Verify](../.github/workflows/verify.yml) runs `scripts/verify.sh app`,
+`scripts/verify.sh dependencies` in its `dependencies` job and
+`scripts/verify.sh fork` in its `fork` job, for pull requests and pushes to
+`master`. It is also the reusable verification job called by [Release](../.github/workflows/release.yml). CI installs native PostgreSQL
 server tools and the same pinned Rust toolchain/target; it requires no agent
 bootstrap or model credentials. Third-party actions remain SHA-pinned, checkout
 credentials are not persisted, and verification has read-only repository access.
