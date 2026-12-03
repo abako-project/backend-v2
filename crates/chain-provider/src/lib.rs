@@ -102,4 +102,7 @@ pub(crate) struct State {
     /// The ID of the community set up at the first start, if there is one.
     #[serde(default)]
     pub(crate) community: Option<u16>,
+    /// The generation of the fork file saved with this state; 0 is `fork.snap`.
+    #[serde(default)]
+    pub(crate) fork: u64,
 }

@@ -293,6 +293,70 @@ async fn a_snapshot_of_another_chain_is_refused() -> Outcome {
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "needs KREIVO_FORK_SNAPSHOT"]
+async fn a_stop_between_saving_the_fork_and_its_state_leaves_the_previous_pair() -> Outcome {
+    let directory = data_dir("pair")?;
+    let first = provider(directory.clone()).await?;
+    let device = key(7)?;
+    let alice = first.register("alice", &device).await?;
+    first.open_session("alice", &device).await?;
+    let request = ProviderCommand::RegisterWorkerCore(registration_request(1));
+    let is_worker = |snapshot: protocol::provider_core::CoreSnapshot| {
+        snapshot
+            .workers
+            .iter()
+            .any(|worker| worker.account == alice)
+    };
+
+    // The state cannot be written: the command's fork is saved to a new
+    // file, its state is not, and nobody reads its receipt.
+    let blocked = directory.join("state.partial");
+    std::fs::create_dir(&blocked)?;
+    assert!(command(&first, alice, 1, request.clone()).await.is_err());
+    let operation = OperationId::from_bytes([1; 16]);
+    assert_eq!(first.receipt(operation).await?, None);
+    drop(first);
+    std::fs::remove_dir(&blocked)?;
+
+    // The previous pair comes back, without the command, which then runs
+    // once.
+    let again = provider(directory.clone()).await?;
+    assert_eq!(again.receipt(operation).await?, None);
+    assert_eq!(again.nonce(alice).await?.nonce, 0);
+    assert!(!is_worker(again.snapshot().await?));
+    again.open_session("alice", &device).await?;
+    for stale in ["fork-999.snap", "fork-1000.snap.partial"] {
+        std::fs::write(directory.join(stale), b"stale")?;
+    }
+    let receipt = command(&again, alice, 1, request).await?;
+    assert_eq!(receipt.outcome, ExecutionOutcome::Success);
+    assert!(is_worker(again.snapshot().await?));
+    drop(again);
+
+    // One fork file stays: the one the state names.
+    let forks: Vec<String> = std::fs::read_dir(&directory)?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.starts_with("fork"))
+        .collect();
+    assert_eq!(forks.len(), 1, "{forks:?}");
+
+    // A state whose fork file is gone is refused, not taken for a first start.
+    std::fs::remove_file(directory.join(&forks[0]))?;
+    let refused = provider(directory.clone())
+        .await
+        .err()
+        .map(|error| error.to_string());
+    assert!(
+        refused
+            .as_deref()
+            .is_some_and(|error| error.contains("names a fork file that is not there")),
+        "{refused:?}"
+    );
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
 /// Whether the chain refused the device.
 fn device_refused<T>(result: Result<T, chain_provider::Error>) -> bool {
     matches!(result, Err(chain_provider::Error::Provider(error)) if error.code() == "invalid_credentials")

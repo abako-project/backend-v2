@@ -76,9 +76,14 @@ In the data directory:
 
 | File | Holds |
 |---|---|
-| `fork.snap` | The fork's head and state, saved after every command and every account transaction that succeeds |
-| `state.json` | The record's layout version, the provider's nonces, receipts and events, the Dao's address, the community's ID, and which sessions are open (not their keys) |
+| `fork-<n>.snap` | The fork's head and state, saved after every command and every account transaction that succeeds. `n` counts the saves; a data directory saved before forks were counted has `fork.snap` |
+| `state.json` | The fork file it was saved with, the provider's nonces, receipts and events, the Dao's address, the community's ID, and which sessions are open (not their keys) |
 | `onboarding.seed` | The key that registers and funds accounts on the fork |
+
+The fork and the state are saved as a pair: the fork to a new file, then
+the state naming it, and only then do readers see the new state. A stop
+between the two writes leaves the previous pair, and the old fork files go
+at the next save. A state whose fork file is missing is refused.
 
 Session keys are in memory only. A restart ends every session, on the chain
 too.
@@ -88,14 +93,14 @@ too.
 - A fork only. Reads take the fork's state in place; a node needs paged reads
   through contract messages.
 - One process. Whoever executes a command is the only writer to the chain.
-- Nothing records a command before it is submitted. A submission that ends
-  in an error that does not say whether it was included is reported as
-  unavailable, and a stop between saving the fork and saving the state
-  leaves a transaction in the fork without its receipt. In both cases the
-  API sends the command again: it then runs a second time, or the contracts
-  refuse it and that refusal is recorded for a command that took effect.
-- An account transaction the chain includes and fails is not saved to
-  `fork.snap` until the next save.
+- A submission that ends in an error that does not say whether it was
+  included, or whose pair cannot be saved, is reported as unavailable while
+  the fork in memory may hold it. The API sends the command again: it then
+  runs a second time, or the contracts refuse it and that refusal is
+  recorded for a command that took effect. Reads meanwhile see the fork in
+  memory.
+- An account transaction the chain includes and fails is not saved until
+  the next save.
 - The chain's time can run ahead of the wall clock after a burst of
   transactions, and receipts carry the chain's time.
 - A login with a passkey is for one passkey, the one registered last.
