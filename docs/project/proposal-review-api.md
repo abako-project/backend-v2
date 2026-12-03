@@ -20,4 +20,4 @@ Descriptions accept at most 2,000 UTF-8 bytes; comments 10,000 bytes, nonblank a
 Migration `0007_proposal_reviews.sql` adds append-only presentation versions and comments, scoped to provider instance/project/proposal. The startup migration is rerunnable. Advisory transaction locks and a unique author/request key serialize writes and exact retries. Comments retain immutable historical scope snapshots; status changes alone do not invalidate a matching presentation. The adapter does not provide a cross-service transaction or rollback: confirm provider commands before dependent descriptive writes and retry only the failed write.
 
 Historical validation and deployment evidence remains in
-[Git history](https://github.com/abako-project/backend-v2/blob/1964a56d88bc31f652af7151841023c6aa53e896/docs/project/proposal-review-api.md).
+[Git history](https://github.com/digesta-project/digesta-backend-v2/blob/1964a56d88bc31f652af7151841023c6aa53e896/docs/project/proposal-review-api.md).

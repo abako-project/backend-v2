@@ -29,9 +29,9 @@ The signing domain `KUNVENO-MOCK-V1!` of `protocol` retains its bytes.
 Historical rename inventory remains in Git.
 
 Current content/evidence commitment hash prefixes also retain their original
-bytes. The owner confirmed on 2026-10-27 that this branding cleanup preserves
-working repository/registry URLs, deployed hostnames and protocol identifiers.
-Those technical references are not product display names.
+bytes. Deployed hostnames, registry packages and protocol identifiers keep
+their names: they are technical references, not product display names. Links
+name the `digesta-project` repositories; GitHub redirects the former names.
 Pinned contract bundles retain their recorded contributor metadata and complete
 verified bytes: editing those labels changes the code hash a saved fork's
 contracts were deployed from.

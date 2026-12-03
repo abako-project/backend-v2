@@ -43,7 +43,7 @@
   member on workspace dependency versions and lints.
 - Enabled HTTPS through `reqwest`'s `rustls` (aws-lc-rs) and allowed
   CDLA-Permissive-2.0 in `deny.toml`; see
-  the [original dependency review](https://github.com/abako-project/backend-v2/blob/1964a56d88bc31f652af7151841023c6aa53e896/docs/dependencies/bloque-client-2026-09-25.md).
+  the [original dependency review](https://github.com/digesta-project/digesta-backend-v2/blob/1964a56d88bc31f652af7151841023c6aa53e896/docs/dependencies/bloque-client-2026-09-25.md).
 
 ## 2026.09.23
 

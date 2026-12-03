@@ -1,6 +1,6 @@
 # Supply-Chain Security
 
-The workspace commits Cargo.lock and uses locked builds. Dependency selection records are in [poc-baseline.md](https://github.com/abako-project/backend-v2/blob/1964a56d88bc31f652af7151841023c6aa53e896/docs/dependencies/poc-baseline.md); detailed package findings are in [the dependency audit](https://github.com/abako-project/backend-v2/blob/1964a56d88bc31f652af7151841023c6aa53e896/docs/dependencies/poc-audit-2026-09-10.md).
+The workspace commits Cargo.lock and uses locked builds. Dependency selection records are in [poc-baseline.md](https://github.com/digesta-project/digesta-backend-v2/blob/1964a56d88bc31f652af7151841023c6aa53e896/docs/dependencies/poc-baseline.md); detailed package findings are in [the dependency audit](https://github.com/digesta-project/digesta-backend-v2/blob/1964a56d88bc31f652af7151841023c6aa53e896/docs/dependencies/poc-audit-2026-09-10.md).
 
 ```sh
 cargo deny check
@@ -39,7 +39,7 @@ warns about unmaintained crates:
 locked but not compiled. Advisories are fetched when the check runs: one
 published after a merge fails the next run, of a pull request or of a release.
 
-The `kreivo` crate ([Kreivo backend](https://github.com/abako-project/backend-v2/issues/46)) adds `sube`, `pass` and `libwallet` from the virto-sdk Git repository at a pinned
+The `kreivo` crate ([Kreivo backend](https://github.com/digesta-project/digesta-backend-v2/issues/46)) adds `sube`, `pass` and `libwallet` from the virto-sdk Git repository at a pinned
 revision. They and `scale-serialization` are GPL-3.0-or-later, and
 `deny.toml` allows that license for those crates by name, with `sube-fork` and
 `smoldot` under the crate's `fork` feature. The API links the crate with `fork`
