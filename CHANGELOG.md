@@ -5,8 +5,8 @@
 - The chain provider saves the fork and its state as a pair: a stop between
   the two writes no longer leaves a command in the fork without its receipt.
   Forks are saved as `fork-<n>.snap`, named by `state.json`; a data
-  directory with `fork.snap` resumes, and an older API refuses one this
-  version saved.
+  directory with `fork.snap` resumes. Do not start an older API on a data
+  directory this version saved.
 - The API refuses to start on a chain that is not Kreivo, on a runtime
   without the Contracts, Assets or pass pallet, and on a saved fork whose Dao
   does not run the code of the contract bundles it is given, or whose

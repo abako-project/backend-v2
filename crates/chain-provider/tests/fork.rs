@@ -309,18 +309,33 @@ async fn a_stop_between_saving_the_fork_and_its_state_leaves_the_previous_pair()
             .any(|worker| worker.account == alice)
     };
 
+    let forks = |directory: &std::path::Path| -> Outcome<Vec<String>> {
+        let mut names: Vec<String> = std::fs::read_dir(directory)?
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name.starts_with("fork"))
+            .collect();
+        names.sort();
+        Ok(names)
+    };
+
     // The state cannot be written: the command's fork is saved to a new
-    // file, its state is not, and nobody reads its receipt.
+    // file, its state is not. In this process the command is done, and the
+    // same call is answered with its receipt.
     let blocked = directory.join("state.partial");
     std::fs::create_dir(&blocked)?;
     assert!(command(&first, alice, 1, request.clone()).await.is_err());
+    assert_eq!(
+        forks(&directory)?.len(),
+        2,
+        "the new fork file was not written"
+    );
     let operation = OperationId::from_bytes([1; 16]);
-    assert_eq!(first.receipt(operation).await?, None);
+    assert!(first.receipt(operation).await?.is_some());
     drop(first);
     std::fs::remove_dir(&blocked)?;
 
-    // The previous pair comes back, without the command, which then runs
-    // once.
+    // After a stop the previous pair comes back, without the command,
+    // which then runs once.
     let again = provider(directory.clone()).await?;
     assert_eq!(again.receipt(operation).await?, None);
     assert_eq!(again.nonce(alice).await?.nonce, 0);
@@ -335,14 +350,24 @@ async fn a_stop_between_saving_the_fork_and_its_state_leaves_the_previous_pair()
     drop(again);
 
     // One fork file stays: the one the state names.
-    let forks: Vec<String> = std::fs::read_dir(&directory)?
-        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-        .filter(|name| name.starts_with("fork"))
-        .collect();
-    assert_eq!(forks.len(), 1, "{forks:?}");
+    let left = forks(&directory)?;
+    assert_eq!(left.len(), 1, "{left:?}");
+
+    // A data directory saved as `fork.snap`, with a state that names no
+    // fork, resumes, and its next save moves to a counted file.
+    std::fs::rename(directory.join(&left[0]), directory.join("fork.snap"))?;
+    let state_path = directory.join("state.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path)?)?;
+    state.as_object_mut().ok_or("state")?.remove("fork");
+    std::fs::write(&state_path, serde_json::to_vec(&state)?)?;
+    let legacy = provider(directory.clone()).await?;
+    assert!(is_worker(legacy.snapshot().await?));
+    drop(legacy);
+    let left = forks(&directory)?;
+    assert!(left.len() == 1 && left[0] != "fork.snap", "{left:?}");
 
     // A state whose fork file is gone is refused, not taken for a first start.
-    std::fs::remove_file(directory.join(&forks[0]))?;
+    std::fs::remove_file(directory.join(&left[0]))?;
     let refused = provider(directory.clone())
         .await
         .err()

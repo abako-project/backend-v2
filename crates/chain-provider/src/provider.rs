@@ -247,8 +247,7 @@ fn load_or_create_key(path: &Path) -> Result<Key, Error> {
     Ok(Key::from_seed(&seed)?)
 }
 
-/// The file of the fork of `generation`. Generation 0 is the name every
-/// saved fork had before forks were saved by generation.
+/// The file of the fork of `generation`; generation 0 is `fork.snap`.
 fn fork_file(generation: u64) -> String {
     if generation == 0 {
         "fork.snap".to_owned()
@@ -269,8 +268,14 @@ fn forget_other_forks(directory: &Path, generation: u64) {
         let Some(name) = name.to_str() else {
             continue;
         };
-        let fork = name.starts_with("fork")
-            && (name.ends_with(".snap") || name.ends_with(".snap.partial"));
+        let file = name.strip_suffix(".partial").unwrap_or(name);
+        let fork = file == "fork.snap"
+            || file
+                .strip_prefix("fork-")
+                .and_then(|rest| rest.strip_suffix(".snap"))
+                .is_some_and(|generation| {
+                    !generation.is_empty() && generation.bytes().all(|byte| byte.is_ascii_digit())
+                });
         if fork
             && name != keep
             && let Err(error) = std::fs::remove_file(entry.path())
@@ -537,43 +542,51 @@ impl Provider {
         Ok(state)
     }
 
-    /// Save `state` and, when the chain changed, the fork with it, then make
-    /// it the state readers see. Only the writer calls this.
+    /// Make `state` the state readers see, then save it and, when the chain
+    /// changed, the fork with it. Only the writer calls this.
     ///
     /// A changed fork goes to a new file, which `state.json` then names: the
     /// state and the fork are saved as a pair, and a stop between the two
-    /// writes leaves the previous pair. Readers see nothing that is not
-    /// saved. Nothing is saved until the first start is over: a provider half
-    /// set up must not be resumed.
+    /// writes leaves the previous pair. Nothing is saved until the first
+    /// start is over: a provider half set up must not be resumed.
     async fn commit(&self, mut state: State, chain_changed: bool) -> Result<(), Error> {
+        if chain_changed && self.0.ready.load(std::sync::atomic::Ordering::Acquire) {
+            state.fork = state.fork.checked_add(1).ok_or(Error::Limit)?;
+        }
+        let state = self.replace(state)?;
         if !self.0.ready.load(std::sync::atomic::Ordering::Acquire) {
-            self.replace(state)?;
             return Ok(());
         }
+        let saving = state.clone();
+        let bytes = tokio::task::spawn_blocking(move || {
+            let bytes = serde_json::to_vec(&*saving).map_err(|_| Error::InvalidState)?;
+            if bytes.len() > crate::MAX_SHELL {
+                return Err(Error::Limit);
+            }
+            Ok(bytes)
+        })
+        .await
+        .map_err(|_| Error::Invariant("the state was not saved"))??;
         let directory = self.0.data_dir.clone();
         if chain_changed {
-            let next = state.fork.checked_add(1).ok_or(Error::Limit)?;
             self.0
                 .chain
                 .mock()
-                .save(directory.join(fork_file(next)))
+                .save(directory.join(fork_file(state.fork)))
                 .await?;
-            state.fork = next;
-        }
-        let bytes = serde_json::to_vec(&state).map_err(|_| Error::InvalidState)?;
-        if bytes.len() > crate::MAX_SHELL {
-            return Err(Error::Limit);
         }
         let path = directory.join("state.json");
         tokio::task::spawn_blocking(move || write_private(&path, &bytes))
             .await
             .map_err(|_| Error::Invariant("the state was not saved"))??;
-        let generation = state.fork;
-        self.replace(state)?;
         if chain_changed {
-            tokio::task::spawn_blocking(move || forget_other_forks(&directory, generation))
-                .await
-                .map_err(|_| Error::Invariant("old fork files were not removed"))?;
+            let generation = state.fork;
+            let removed =
+                tokio::task::spawn_blocking(move || forget_other_forks(&directory, generation))
+                    .await;
+            if removed.is_err() {
+                tracing::warn!("old fork files were not removed");
+            }
         }
         Ok(())
     }
@@ -1530,6 +1543,45 @@ mod tests {
                 .collect();
             assert_eq!(bundle["source"]["hash"], format!("0x{hash}"), "{name}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_providers_other_fork_files_are_removed() -> Outcome {
+        let directory =
+            std::env::temp_dir().join(format!("chain-provider-forks-{}", std::process::id()));
+        std::fs::create_dir_all(&directory)?;
+        let files = [
+            "fork.snap",
+            "fork-2.snap",
+            "fork-3.snap",
+            "fork-4.snap.partial",
+            "fork-.snap",
+            "fork-base.snap",
+            "forked.snap",
+            "state.json",
+            "onboarding.seed",
+        ];
+        for file in files {
+            std::fs::write(directory.join(file), b"")?;
+        }
+        forget_other_forks(&directory, 3);
+        let mut left: Vec<String> = std::fs::read_dir(&directory)?
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .collect();
+        left.sort();
+        std::fs::remove_dir_all(&directory)?;
+        assert_eq!(
+            left,
+            [
+                "fork-.snap",
+                "fork-3.snap",
+                "fork-base.snap",
+                "forked.snap",
+                "onboarding.seed",
+                "state.json"
+            ]
+        );
         Ok(())
     }
 

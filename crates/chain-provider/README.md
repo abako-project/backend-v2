@@ -76,14 +76,14 @@ In the data directory:
 
 | File | Holds |
 |---|---|
-| `fork-<n>.snap` | The fork's head and state, saved after every command and every account transaction that succeeds. `n` counts the saves; a data directory saved before forks were counted has `fork.snap` |
+| `fork-<n>.snap` | The fork's head and state, saved after every command and every account transaction that succeeds. `n` counts the saves; `fork.snap` is save 0 |
 | `state.json` | The fork file it was saved with, the provider's nonces, receipts and events, the Dao's address, the community's ID, and which sessions are open (not their keys) |
 | `onboarding.seed` | The key that registers and funds accounts on the fork |
 
 The fork and the state are saved as a pair: the fork to a new file, then
-the state naming it, and only then do readers see the new state. A stop
-between the two writes leaves the previous pair, and the old fork files go
-at the next save. A state whose fork file is missing is refused.
+the state naming it, then the previous fork file is removed. A stop between
+the two writes leaves the previous pair; what it leaves behind goes at the
+next save. A state whose fork file is missing is refused.
 
 Session keys are in memory only. A restart ends every session, on the chain
 too.
