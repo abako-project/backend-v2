@@ -128,9 +128,9 @@ struct Inner {
     state: RwLock<Arc<State>>,
     /// Whether the contracts are set up, so that what is committed is saved.
     ready: std::sync::atomic::AtomicBool,
-    /// Whether a write reached the chain and was not saved: the fork in
-    /// memory may then be ahead of the saved pair, and nothing more is read
-    /// or written until a restart resumes that pair.
+    /// Whether the fork in memory may hold a write that was not saved, and
+    /// so be ahead of the saved pair: nothing more is read or written until
+    /// a restart resumes that pair.
     stopped: std::sync::atomic::AtomicBool,
     sessions: Mutex<BTreeMap<Account, Session>>,
     /// The latest snapshot, with the block it was read at.
@@ -283,7 +283,7 @@ impl<'a> Unsaved<'a> {
 impl Drop for Unsaved<'_> {
     fn drop(&mut self) {
         if self.armed {
-            stop(self.stopped, "a write that reached the chain was not saved");
+            stop(self.stopped, "a submitted write was not saved");
         }
     }
 }
@@ -573,7 +573,7 @@ impl Provider {
         }
     }
 
-    /// Whether the provider stopped after a write that reached the chain was
+    /// Whether the provider stopped because the fork may hold a write that was
     /// not saved. Restart it to resume the last saved pair.
     #[must_use]
     pub fn stopped(&self) -> bool {

@@ -420,19 +420,23 @@ async fn submit(
     let mut fake = fake.lock().await;
     let call = signed.call;
     fake.submissions += 1;
-    if let Some(status) = fake.rejection_status {
-        return Ok(status.into_response());
-    }
     if fake.fail_before_execution {
         return Ok(StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
+    // As the provider: a known call is replayed before any refusal.
     if let Some(receipt) = fake.receipts.get(&call.operation_id) {
         return Ok(Json(receipt).into_response());
     }
-    // As the provider: a known call is replayed, an expired one refused.
+    if let Some(status) = fake.rejection_status {
+        return Ok((
+            status,
+            Json(serde_json::json!({"code": "refused", "message": "refused"})),
+        )
+            .into_response());
+    }
     if call.expires_at.get() <= u64::try_from(now()?).map_err(|_| Error::Internal)? {
         return Ok((
-            StatusCode::BAD_REQUEST,
+            StatusCode::CONFLICT,
             Json(serde_json::json!({"code": "expired_call", "message": "expired call"})),
         )
             .into_response());
@@ -1168,10 +1172,12 @@ async fn an_unanswered_submission_ends_in_its_receipt_or_a_refusal() -> TestResu
     // A refusal after a submission that went unanswered is a rejection: the
     // provider answers a call it ran with its receipt, before any refusal.
     fake.lock().await.fail_before_execution = true;
+    let sent = fake.lock().await.submissions;
     assert_eq!(
         drive(&app, &alice, refused.operation_id).await?.status,
         ProviderOperationStatus::OutcomeUnknown
     );
+    assert!(fake.lock().await.submissions > sent, "not submitted");
     {
         let mut fake = fake.lock().await;
         fake.fail_before_execution = false;
@@ -1185,7 +1191,7 @@ async fn an_unanswered_submission_ends_in_its_receipt_or_a_refusal() -> TestResu
 }
 
 #[tokio::test]
-async fn a_stopped_chain_stops_the_process() -> TestResult {
+async fn a_stopped_chain_ends_the_watch_with_an_error() -> TestResult {
     let internal = Server::start(internal(fake()?)).await?;
     let app = app(&internal).await?;
     let (stop, stopping) = watch::channel(false);

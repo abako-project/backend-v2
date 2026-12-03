@@ -104,16 +104,17 @@ supply an origin account.
 ## Delivery and recovery
 
 Operations are durably ordered per account and conditionally leased. Their exact
-SCALE payload is stored before submission. A submission without an answer is
-`OutcomeUnknown`, blocks later operations for that account, and sends the same
-signed call again until the provider answers with its receipt or refuses it.
-A running provider has a receipt for every call it ran: when a write may have
-reached the chain unsaved, the provider stops and the API exits, and the
-restart resumes the last save. A refusal is therefore `Rejected`, also after a
-submission. After a restart the account's session is gone, so a call sent
-again is rejected unless the user logged in first. It never silently creates a
-replacement business operation. A
-finalized receipt still has an independent execution outcome.
+SCALE payload is stored before submission. An operation whose submission got
+no answer is `OutcomeUnknown` and blocks later operations for that account;
+the API sends the same signed call again until the provider answers with its
+receipt or refuses it. A running provider has a receipt for every call it
+ran: when it may hold a write it did not save, it stops, the API exits, and
+the restart resumes the last save. A refusal is therefore `Rejected`, also
+after a submission. After a restart the account's session is gone, so a call
+sent again is rejected unless the user logged in first. An operation whose
+provider instance changed after its submission stays `OutcomeUnknown`. The
+API never creates a replacement business operation. A finalized receipt still
+has an independent execution outcome.
 
 Provider events and ingestion cursors commit together. SSE resumes using adapter
 notification IDs and never marks notifications read. Read state changes only via

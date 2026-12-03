@@ -555,7 +555,8 @@ async fn task_freeze_milestone_dispute_commits_opening_and_projects_task_failure
 }
 
 #[tokio::test]
-async fn task_freeze_expired_uncertain_submission_never_releases_without_receipt() -> TestResult {
+async fn task_freeze_expired_uncertain_submission_holds_until_its_receipt_or_a_refusal()
+-> TestResult {
     let c = Cohort::new(true).await?;
     let task = c.queue(&c.owner, c.create()).await?;
     let id = freeze(&c, &c.owner, c.project.project_id).await?;
@@ -567,7 +568,10 @@ async fn task_freeze_expired_uncertain_submission_never_releases_without_receipt
         .execute(&c.app.db)
         .await?;
     for _ in 0..3 {
+        let sent = c.fake.lock().await.submissions;
         provider_step(&c).await?;
+        // Sent again, though expired: only the provider's answer settles it.
+        assert_eq!(c.fake.lock().await.submissions, sent + 1);
         assert_eq!(state(&c, id).await?.0, "Pending");
         assert_eq!(
             operations::read(&c.app, &c.owner, id).await?.status,
@@ -588,6 +592,19 @@ async fn task_freeze_expired_uncertain_submission_never_releases_without_receipt
             .await?,
         "Pending"
     );
+    // The provider refuses the expired call, which it never ran: the freeze
+    // is released.
+    {
+        let mut fake = c.fake.lock().await;
+        fake.fail_before_execution = false;
+        fake.rejection_status = Some(StatusCode::CONFLICT);
+    }
+    provider_step(&c).await?;
+    assert_eq!(
+        operations::read(&c.app, &c.owner, id).await?.status,
+        ProviderOperationStatus::Rejected
+    );
+    assert_eq!(state(&c, id).await?.0, "Released");
     c.internal.finish().await?;
     Ok(())
 }

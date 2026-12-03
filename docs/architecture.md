@@ -28,10 +28,11 @@ on one thread behind a bounded queue.
 
 For a core mutation, the adapter records the original request and immutable
 content, submits the call and reconciles its receipt. Work is ordered per
-account. An uncertain outcome retains its original intent and blocks
-conflicting work. Retrying cannot invent a replacement operation; the
-[limits](../crates/chain-provider/README.md#limits) of a submission whose
-outcome is unknown apply.
+account. An uncertain outcome retains its original intent, blocks
+conflicting work and sends the same call again; it cannot invent a
+replacement operation. A chain provider that may hold a write it did not
+save [stops](../crates/chain-provider/README.md#what-it-keeps), so a call
+sent again runs at most once.
 
 Contracts use ordinary ink fields and keyed collections; Project history scans
 still have finite gas/memory costs. The fork produces a block per transaction;

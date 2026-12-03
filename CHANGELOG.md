@@ -4,7 +4,7 @@
 
 - A write that may have reached the fork without being saved stops the chain
   provider, and the API exits so that its restart resumes the last save.
-  The local Compose file and the Quadlet example restart the API on failure.
+  The local Compose file and the Quadlet example restart the API.
 - An operation sent without an answer stays `OutcomeUnknown` while the API
   sends the same call again, until its receipt or a refusal; a refusal is
   `Rejected` also after a submission. Operations are no longer parked with
