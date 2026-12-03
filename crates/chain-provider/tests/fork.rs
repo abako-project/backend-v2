@@ -293,6 +293,95 @@ async fn a_snapshot_of_another_chain_is_refused() -> Outcome {
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "needs KREIVO_FORK_SNAPSHOT"]
+async fn a_stop_between_saving_the_fork_and_its_state_leaves_the_previous_pair() -> Outcome {
+    let directory = data_dir("pair")?;
+    let first = provider(directory.clone()).await?;
+    let device = key(7)?;
+    let alice = first.register("alice", &device).await?;
+    first.open_session("alice", &device).await?;
+    let request = ProviderCommand::RegisterWorkerCore(registration_request(1));
+    let is_worker = |snapshot: protocol::provider_core::CoreSnapshot| {
+        snapshot
+            .workers
+            .iter()
+            .any(|worker| worker.account == alice)
+    };
+
+    let forks = |directory: &std::path::Path| -> Outcome<Vec<String>> {
+        let mut names: Vec<String> = std::fs::read_dir(directory)?
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name.starts_with("fork"))
+            .collect();
+        names.sort();
+        Ok(names)
+    };
+
+    // The state cannot be written: the command's fork is saved to a new
+    // file, its state is not. In this process the command is done, and the
+    // same call is answered with its receipt.
+    let blocked = directory.join("state.partial");
+    std::fs::create_dir(&blocked)?;
+    assert!(command(&first, alice, 1, request.clone()).await.is_err());
+    assert_eq!(
+        forks(&directory)?.len(),
+        2,
+        "the new fork file was not written"
+    );
+    let operation = OperationId::from_bytes([1; 16]);
+    assert!(first.receipt(operation).await?.is_some());
+    drop(first);
+    std::fs::remove_dir(&blocked)?;
+
+    // After a stop the previous pair comes back, without the command,
+    // which then runs once.
+    let again = provider(directory.clone()).await?;
+    assert_eq!(again.receipt(operation).await?, None);
+    assert_eq!(again.nonce(alice).await?.nonce, 0);
+    assert!(!is_worker(again.snapshot().await?));
+    again.open_session("alice", &device).await?;
+    for stale in ["fork-999.snap", "fork-1000.snap.partial"] {
+        std::fs::write(directory.join(stale), b"stale")?;
+    }
+    let receipt = command(&again, alice, 1, request).await?;
+    assert_eq!(receipt.outcome, ExecutionOutcome::Success);
+    assert!(is_worker(again.snapshot().await?));
+    drop(again);
+
+    // One fork file stays: the one the state names.
+    let left = forks(&directory)?;
+    assert_eq!(left.len(), 1, "{left:?}");
+
+    // A data directory saved as `fork.snap`, with a state that names no
+    // fork, resumes, and its next save moves to a counted file.
+    std::fs::rename(directory.join(&left[0]), directory.join("fork.snap"))?;
+    let state_path = directory.join("state.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path)?)?;
+    state.as_object_mut().ok_or("state")?.remove("fork");
+    std::fs::write(&state_path, serde_json::to_vec(&state)?)?;
+    let legacy = provider(directory.clone()).await?;
+    assert!(is_worker(legacy.snapshot().await?));
+    drop(legacy);
+    let left = forks(&directory)?;
+    assert!(left.len() == 1 && left[0] != "fork.snap", "{left:?}");
+
+    // A state whose fork file is gone is refused, not taken for a first start.
+    std::fs::remove_file(directory.join(&left[0]))?;
+    let refused = provider(directory.clone())
+        .await
+        .err()
+        .map(|error| error.to_string());
+    assert!(
+        refused
+            .as_deref()
+            .is_some_and(|error| error.contains("names a fork file that is not there")),
+        "{refused:?}"
+    );
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
 /// Whether the chain refused the device.
 fn device_refused<T>(result: Result<T, chain_provider::Error>) -> bool {
     matches!(result, Err(chain_provider::Error::Provider(error)) if error.code() == "invalid_credentials")

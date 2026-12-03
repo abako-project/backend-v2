@@ -247,6 +247,44 @@ fn load_or_create_key(path: &Path) -> Result<Key, Error> {
     Ok(Key::from_seed(&seed)?)
 }
 
+/// The file of the fork of `generation`; generation 0 is `fork.snap`.
+fn fork_file(generation: u64) -> String {
+    if generation == 0 {
+        "fork.snap".to_owned()
+    } else {
+        format!("fork-{generation}.snap")
+    }
+}
+
+/// Remove the fork files, and partial writes of them, other than the one of
+/// `generation`. A file that stays is only space.
+fn forget_other_forks(directory: &Path, generation: u64) {
+    let keep = fork_file(generation);
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let file = name.strip_suffix(".partial").unwrap_or(name);
+        let fork = file == "fork.snap"
+            || file
+                .strip_prefix("fork-")
+                .and_then(|rest| rest.strip_suffix(".snap"))
+                .is_some_and(|generation| {
+                    !generation.is_empty() && generation.bytes().all(|byte| byte.is_ascii_digit())
+                });
+        if fork
+            && name != keep
+            && let Err(error) = std::fs::remove_file(entry.path())
+        {
+            tracing::warn!(%error, name, "an old fork file was not removed");
+        }
+    }
+}
+
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     use std::io::Write;
     let partial = path.with_extension("partial");
@@ -277,14 +315,23 @@ impl Provider {
     /// start is given no device.
     pub async fn open(config: Config, operator_device: Option<&Key>) -> Result<Self, Error> {
         std::fs::create_dir_all(&config.data_dir)?;
-        let fork_path = config.data_dir.join("fork.snap");
-        let state_path = config.data_dir.join("state.json");
         let resumed = Self::saved(&config.data_dir);
-        let source = if resumed {
-            &fork_path
+        // A saved state resumes with the fork saved with it, or not at all.
+        let saved = if resumed {
+            let state: State =
+                serde_json::from_slice(&std::fs::read(config.data_dir.join("state.json"))?)
+                    .map_err(|_| Error::InvalidState)?;
+            let fork = config.data_dir.join(fork_file(state.fork));
+            if !fork.exists() {
+                return Err(Error::Invariant(
+                    "the saved state names a fork file that is not there",
+                ));
+            }
+            Some((state, fork))
         } else {
-            &config.snapshot
+            None
         };
+        let source = saved.as_ref().map_or(&config.snapshot, |(_, fork)| fork);
         let chain = Chain::connect(&format!("fork:{}", source.display())).await?;
         let info = chain.info().await?;
         if info.genesis != kreivo::KREIVO_GENESIS {
@@ -308,6 +355,7 @@ impl Provider {
                 dao: operator,
                 sessions: Vec::new(),
                 community: config.community,
+                fork: 0,
             })),
             ready: std::sync::atomic::AtomicBool::new(resumed),
             sessions: Mutex::new(BTreeMap::new()),
@@ -324,9 +372,7 @@ impl Provider {
                 .collect(),
         }));
         let _writer = provider.0.writer.lock().await;
-        if resumed {
-            let state: State = serde_json::from_slice(&std::fs::read(&state_path)?)
-                .map_err(|_| Error::InvalidState)?;
+        if let Some((state, _)) = saved {
             if state.version != 1 {
                 return Err(Error::InvalidState);
             }
@@ -376,6 +422,7 @@ impl Provider {
             dao: operator,
             sessions: Vec::new(),
             community: config.community,
+            fork: 0,
         };
         let generation = state.shell.info.provider_instance_id;
         state.dao = chain
@@ -495,43 +542,65 @@ impl Provider {
         Ok(state)
     }
 
-    /// Make `state` current, then save it and, when the chain changed, the
-    /// fork. Only the writer calls this. Nothing is saved until the first
+    /// Make `state` the state readers see, then save it and, when the chain
+    /// changed, the fork with it. Only the writer calls this.
+    ///
+    /// A changed fork goes to a new file, which `state.json` then names: the
+    /// state and the fork are saved as a pair, and a stop between the two
+    /// writes leaves the previous pair. Nothing is saved until the first
     /// start is over: a provider half set up must not be resumed.
-    async fn commit(&self, state: State, chain_changed: bool) -> Result<(), Error> {
+    async fn commit(&self, mut state: State, chain_changed: bool) -> Result<(), Error> {
+        if chain_changed && self.0.ready.load(std::sync::atomic::Ordering::Acquire) {
+            state.fork = state.fork.checked_add(1).ok_or(Error::Limit)?;
+        }
         let state = self.replace(state)?;
         if !self.0.ready.load(std::sync::atomic::Ordering::Acquire) {
             return Ok(());
         }
-        if chain_changed {
-            self.save_fork().await?;
-        }
-        let path = self.0.data_dir.join("state.json");
-        tokio::task::spawn_blocking(move || {
-            let bytes = serde_json::to_vec(&*state).map_err(|_| Error::InvalidState)?;
+        let saving = state.clone();
+        let bytes = tokio::task::spawn_blocking(move || {
+            let bytes = serde_json::to_vec(&*saving).map_err(|_| Error::InvalidState)?;
             if bytes.len() > crate::MAX_SHELL {
                 return Err(Error::Limit);
             }
-            write_private(&path, &bytes)
+            Ok(bytes)
         })
         .await
-        .map_err(|_| Error::Invariant("the state was not saved"))?
+        .map_err(|_| Error::Invariant("the state was not saved"))??;
+        let directory = self.0.data_dir.clone();
+        if chain_changed {
+            self.0
+                .chain
+                .mock()
+                .save(directory.join(fork_file(state.fork)))
+                .await?;
+        }
+        let path = directory.join("state.json");
+        tokio::task::spawn_blocking(move || write_private(&path, &bytes))
+            .await
+            .map_err(|_| Error::Invariant("the state was not saved"))??;
+        if chain_changed {
+            let generation = state.fork;
+            let removed =
+                tokio::task::spawn_blocking(move || forget_other_forks(&directory, generation))
+                    .await;
+            if removed.is_err() {
+                tracing::warn!("old fork files were not removed");
+            }
+        }
+        Ok(())
     }
 
+    /// Save the fork with the current state.
     async fn save_fork(&self) -> Result<(), Error> {
-        Ok(self
-            .0
-            .chain
-            .mock()
-            .save(self.0.data_dir.join("fork.snap"))
-            .await?)
+        self.commit((*self.current()?).clone(), true).await
     }
 
     /// Whether `data_dir` holds a provider to resume: one whose first start
-    /// is over.
+    /// is over, which saved its state.
     #[must_use]
     pub fn saved(data_dir: &std::path::Path) -> bool {
-        data_dir.join("fork.snap").exists() && data_dir.join("state.json").exists()
+        data_dir.join("state.json").exists()
     }
 
     /// The operator's pass account, which is the Dao's operator.
@@ -1474,6 +1543,45 @@ mod tests {
                 .collect();
             assert_eq!(bundle["source"]["hash"], format!("0x{hash}"), "{name}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_providers_other_fork_files_are_removed() -> Outcome {
+        let directory =
+            std::env::temp_dir().join(format!("chain-provider-forks-{}", std::process::id()));
+        std::fs::create_dir_all(&directory)?;
+        let files = [
+            "fork.snap",
+            "fork-2.snap",
+            "fork-3.snap",
+            "fork-4.snap.partial",
+            "fork-.snap",
+            "fork-base.snap",
+            "forked.snap",
+            "state.json",
+            "onboarding.seed",
+        ];
+        for file in files {
+            std::fs::write(directory.join(file), b"")?;
+        }
+        forget_other_forks(&directory, 3);
+        let mut left: Vec<String> = std::fs::read_dir(&directory)?
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .collect();
+        left.sort();
+        std::fs::remove_dir_all(&directory)?;
+        assert_eq!(
+            left,
+            [
+                "fork-.snap",
+                "fork-3.snap",
+                "fork-base.snap",
+                "forked.snap",
+                "onboarding.seed",
+                "state.json"
+            ]
+        );
         Ok(())
     }
 
