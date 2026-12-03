@@ -28,6 +28,9 @@ services:
 
   api:
     <<: *backend
+    # The API exits when its chain stops after a write it did not save; the
+    # restart resumes the last save.
+    restart: unless-stopped
     image: digesta-api:local
     build:
       context: ..

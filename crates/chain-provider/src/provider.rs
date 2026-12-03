@@ -251,15 +251,50 @@ fn load_or_create_key(path: &Path) -> Result<Key, Error> {
     Ok(Key::from_seed(&seed)?)
 }
 
-/// Stops the provider when dropped armed: a write reached the chain and was
-/// not saved, by an error or a panic.
-struct Unsaved<'a>(&'a Provider, bool);
+/// Whether `error` says a write was not applied: the chain refused it, or
+/// it was never sent.
+fn definite(error: &kreivo::Error) -> bool {
+    matches!(
+        error,
+        kreivo::Error::Rejected { .. } | kreivo::Error::Invalid(_) | kreivo::Error::NotAFork
+    )
+}
+
+/// Armed from a submission until its pair is saved: dropped armed, by an
+/// error or a panic, it stops the provider.
+struct Unsaved<'a> {
+    stopped: &'a std::sync::atomic::AtomicBool,
+    armed: bool,
+}
+
+impl<'a> Unsaved<'a> {
+    fn arm(stopped: &'a std::sync::atomic::AtomicBool) -> Self {
+        Self {
+            stopped,
+            armed: true,
+        }
+    }
+
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
 
 impl Drop for Unsaved<'_> {
     fn drop(&mut self) {
-        if self.1 {
-            self.0.stop("a write that reached the chain was not saved");
+        if self.armed {
+            stop(self.stopped, "a write that reached the chain was not saved");
         }
+    }
+}
+
+/// Mark the provider stopped, saying why the first time.
+fn stop(stopped: &std::sync::atomic::AtomicBool, why: &'static str) {
+    if !stopped.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        tracing::error!(
+            why,
+            "the provider stopped: restart it to resume its last save"
+        );
     }
 }
 
@@ -546,19 +581,21 @@ impl Provider {
     }
 
     fn stop(&self, why: &'static str) {
-        self.0
-            .stopped
-            .store(true, std::sync::atomic::Ordering::Release);
-        tracing::error!(why, "the provider stopped: restart it to resume its last save");
+        stop(&self.0.stopped, why);
     }
 
     /// Stop unless `error` says the write was not applied, and pass it on.
     fn unless_definite(&self, error: kreivo::Error, why: &'static str) -> kreivo::Error {
-        if !matches!(
-            error,
-            kreivo::Error::Rejected { .. } | kreivo::Error::Invalid(_) | kreivo::Error::NotAFork
-        ) {
+        if !definite(&error) {
             self.stop(why);
+        }
+        error
+    }
+
+    /// Stop if the chain thread is gone, and pass `error` on.
+    fn unless_closed(&self, error: kreivo::Error) -> kreivo::Error {
+        if matches!(error, kreivo::Error::Closed) {
+            self.stop("the chain thread stopped");
         }
         error
     }
@@ -700,7 +737,9 @@ impl Provider {
     /// Fails if the chain cannot be reached.
     pub async fn balance(&self, account: Account) -> Result<u128, Error> {
         self.running()?;
-        Ok(self.0.chain.mock().free_balance(account).await?)
+        let balance = self.0.chain.mock().free_balance(account).await?;
+        self.running()?;
+        Ok(balance)
     }
 
     /// The pass account of `username`. Nothing is registered.
@@ -709,7 +748,9 @@ impl Provider {
     /// Fails if the chain cannot be reached.
     pub async fn account(&self, username: &str) -> Result<Account, Error> {
         self.running()?;
-        Ok(self.0.chain.enrollment(UserId::of(username)).await?.account)
+        let account = self.0.chain.enrollment(UserId::of(username)).await?.account;
+        self.running()?;
+        Ok(account)
     }
 
     /// Run a write to its end even if whoever asked for it stops waiting: a
@@ -779,7 +820,9 @@ impl Provider {
         let registered = chain
             .register_funded(self.0.onboarding.clone(), enrollment, signed, funds)
             .await
-            .map_err(|error| self.unless_definite(error, "a registration's inclusion is unknown"))?;
+            .map_err(|error| {
+                self.unless_definite(error, "a registration's inclusion is unknown")
+            })?;
         match registered.failure.as_deref() {
             None => {}
             Some("Pass::AccountAlreadyRegistered") => {
@@ -897,7 +940,9 @@ impl Provider {
     /// Fails if the chain cannot be reached.
     pub async fn has_device(&self, username: &str, device: Account) -> Result<bool, Error> {
         let account = self.account(username).await?;
-        Ok(self.0.chain.mock().has_device(account, device).await?)
+        let has = self.0.chain.mock().has_device(account, device).await?;
+        self.running()?;
+        Ok(has)
     }
 
     /// Open a session for `username` with their `device`, or reuse the one
@@ -996,7 +1041,9 @@ impl Provider {
     /// Fails if the chain cannot be reached.
     pub async fn passkey_enrollment(&self, username: &str) -> Result<kreivo::Enrollment, Error> {
         self.running()?;
-        Ok(self.0.chain.enrollment(UserId::of(username)).await?)
+        let enrollment = self.0.chain.enrollment(UserId::of(username)).await?;
+        self.running()?;
+        Ok(enrollment)
     }
 
     /// Add `passkey` to the pass account of `enrollment`, authorized by its
@@ -1070,7 +1117,9 @@ impl Provider {
             .chain
             .open_session(request, signature)
             .await
-            .map_err(|error| refused(self.unless_definite(error, "a device change's inclusion is unknown")))?;
+            .map_err(|error| {
+                refused(self.unless_definite(error, "a device change's inclusion is unknown"))
+            })?;
         if let Some(failure) = &done.failure {
             return Err(dispatch_failed(failure, what));
         }
@@ -1094,6 +1143,7 @@ impl Provider {
             .chain
             .passkey_session_request(UserId::of(username), device, key.account())
             .await?;
+        self.running()?;
         Ok(PasskeyLogin { request, key })
     }
 
@@ -1269,7 +1319,12 @@ impl Provider {
     pub async fn tick(&self) -> Result<(), Error> {
         let _writer = self.writer().await?;
         let now = now_ms()?;
-        self.0.chain.mock().follow_clock(now).await?;
+        self.0
+            .chain
+            .mock()
+            .follow_clock(now)
+            .await
+            .map_err(|error| self.unless_closed(error))?;
         self.end_sessions(now).await
     }
 
@@ -1282,7 +1337,11 @@ impl Provider {
         let _writer = self.writer().await?;
         let original = self.current()?;
         let wall = now_ms()?;
-        chain.mock().follow_clock(wall).await?;
+        chain
+            .mock()
+            .follow_clock(wall)
+            .await
+            .map_err(|error| self.unless_closed(error))?;
         // The block that includes the call lands one relay block after the
         // head: that is the contract's time, and the receipt's.
         let block_ms = self.chain_ms().await? + RELAY_BLOCK_MS;
@@ -1354,7 +1413,7 @@ impl Provider {
                 account: origin,
                 key,
             };
-            let guard = unsaved.insert(Unsaved(self, true));
+            unsaved = Some(Unsaved::arm(&self.0.stopped));
             // The call may lock a tenth more deposit than its dry-run did,
             // and one storage entry more: it lands a block later.
             let deposit = run
@@ -1373,7 +1432,9 @@ impl Provider {
             let included = match included {
                 Ok(included) => included,
                 Err(error) => {
-                    guard.1 = false;
+                    if let Some(guard) = unsaved.take() {
+                        guard.disarm();
+                    }
                     return Err(self
                         .unless_definite(error, "a call's inclusion is unknown")
                         .into());
@@ -1391,8 +1452,8 @@ impl Provider {
             }
         }
         self.commit(state, submitted).await?;
-        if let Some(mut saved) = unsaved {
-            saved.1 = false;
+        if let Some(saved) = unsaved {
+            saved.disarm();
         }
         Ok(receipt)
     }
@@ -1404,14 +1465,19 @@ impl Provider {
         F: FnOnce(&mut kreivo::Reader<'_>, &State) -> Result<T, Error> + Send + 'static,
     {
         let state = self.current().map_err(transport)?;
-        self.0
+        let value = self
+            .0
             .chain
             .mock()
             .read(move |reader| read(reader, &state))
             .await
             .map_err(Error::from)
             .and_then(|result| result)
-            .map_err(transport)
+            .map_err(transport)?;
+        // A read queued behind a write that then stopped the provider may
+        // hold that write's effects.
+        self.running().map_err(transport)?;
+        Ok(value)
     }
 
     /// The router of the provider's and the wallet's private interfaces, for
@@ -1496,6 +1562,7 @@ impl ProviderApi for Provider {
     }
 
     async fn snapshot(&self) -> transport::Result<CoreSnapshot> {
+        self.running().map_err(transport)?;
         let head = self
             .0
             .chain
@@ -1639,6 +1706,41 @@ mod tests {
             assert_eq!(bundle["source"]["hash"], format!("0x{hash}"), "{name}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn only_a_refusal_or_a_call_never_sent_is_definite() {
+        let rejected = kreivo::Error::Rejected {
+            reason: String::new(),
+            validity: None,
+        };
+        assert!(definite(&rejected));
+        assert!(definite(&kreivo::Error::Invalid(String::new())));
+        assert!(definite(&kreivo::Error::NotAFork));
+        for unknown in [
+            kreivo::Error::Unavailable(String::new()),
+            kreivo::Error::Closed,
+            kreivo::Error::Timeout,
+            kreivo::Error::Decode(String::new()),
+        ] {
+            assert!(!definite(&unknown), "{unknown}");
+        }
+    }
+
+    #[test]
+    fn an_armed_write_stops_the_provider_unless_disarmed() {
+        let stopped = std::sync::atomic::AtomicBool::new(false);
+        Unsaved::arm(&stopped).disarm();
+        assert!(!stopped.load(std::sync::atomic::Ordering::Acquire));
+        drop(Unsaved::arm(&stopped));
+        assert!(stopped.load(std::sync::atomic::Ordering::Acquire));
+        let panicked = std::sync::atomic::AtomicBool::new(false);
+        let result = std::panic::catch_unwind(|| {
+            let _armed = Unsaved::arm(&panicked);
+            panic!("after a submission");
+        });
+        assert!(result.is_err());
+        assert!(panicked.load(std::sync::atomic::Ordering::Acquire));
     }
 
     #[test]

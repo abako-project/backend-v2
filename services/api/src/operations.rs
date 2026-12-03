@@ -770,6 +770,8 @@ async fn advance(app: &App, job: &mut Job, time: i64) -> Result<(), Error> {
     if status.is_client_error() && !matches!(status.as_u16(), 408 | 429) {
         // A refusal comes after the receipt check: this immutable call was
         // not run, now or before.
+        tracing::info!(operation = %job.id, code = response.error_code().as_deref().unwrap_or("unknown"),
+            "the provider refused an operation");
         job.terminal(ProviderOperationStatus::Rejected, "provider_rejected");
         return Ok(());
     }

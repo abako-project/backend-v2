@@ -170,6 +170,26 @@ impl Chain {
         }
     }
 
+    /// Look every `every` whether the chain stopped, until `stopping` says
+    /// the process stops. A stopped chain ends this with an error, which
+    /// stops the process: its restart resumes the chain's last save.
+    pub(crate) async fn watch(
+        &self,
+        every: std::time::Duration,
+        mut stopping: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<(), crate::state::Error> {
+        loop {
+            if self.stopped() {
+                tracing::error!("the chain stopped: exiting to resume its last save");
+                return Err(crate::state::Error::Dependency);
+            }
+            tokio::select! {
+                () = tokio::time::sleep(every) => {}
+                _ = stopping.changed() => return Ok(()),
+            }
+        }
+    }
+
     /// Move the fork's clock to the wall clock.
     pub(crate) async fn tick(&self) -> Result<(), Error> {
         match self {

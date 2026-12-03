@@ -388,6 +388,16 @@ pub(crate) struct InternalResponse {
     body: Vec<u8>,
 }
 impl InternalResponse {
+    /// The code of a refusal, when its body names one.
+    pub(crate) fn error_code(&self) -> Option<String> {
+        #[derive(serde::Deserialize)]
+        struct Refusal {
+            code: String,
+        }
+        serde_json::from_slice::<Refusal>(&self.body)
+            .ok()
+            .map(|refusal| refusal.code)
+    }
     /// The JSON body of a successful answer.
     pub(crate) fn decode<T: DeserializeOwned>(self) -> Result<T, Error> {
         if self.status == StatusCode::NOT_FOUND {

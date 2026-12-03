@@ -211,8 +211,10 @@ const operation = await response.json(); // 202: poll operation.operationId.
 ```
 
 Do not treat HTTP 202 as completed work. Poll the session-owned operation route;
-another user's operation ID returns 404. `OutcomeUnknown` needs reconciliation,
-not a fresh business operation. A finalized receipt still needs its execution
+another user's operation ID returns 404. `OutcomeUnknown` means the API is
+still sending the same call: it ends `Finalized` with its receipt, or `Rejected`
+if the provider refuses it, for example after it expired. Do not send a fresh
+business operation meanwhile. A finalized receipt still needs its execution
 outcome checked. Revisions, cursors and timestamps are u64 JSON integers; clients
 must preserve exact integers rather than round values above JavaScript's safe
 integer range. Money is always an exact decimal string.

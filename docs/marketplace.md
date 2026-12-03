@@ -101,7 +101,8 @@ invent milestone, storage, submission or dispute IDs.
   API-only task edits return `taskResult`; core operations return a receipt.
   A created entity's ID is
   `receipt.createdEntityId`. A failed receipt exposes a domain error code.
-  `OutcomeUnknown` needs reconciliation with the same ID, not a new command.
+  `OutcomeUnknown` means the same call is still being sent; it ends
+  `Finalized` or `Rejected`. Do not send a new command meanwhile.
 - Read the current project before each acceptance or approval and send its
   `planning.revision` or `proposal.revision` as `expectedRevision`.
   A stale revision fails without paying or reserving anything.
