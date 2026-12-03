@@ -29,7 +29,7 @@ use libwallet::{Pair, Signer};
 use tokio::sync::{mpsc, oneshot};
 use zeroize::Zeroizing;
 
-pub use contracts::{DryRun, Returned, Weight, message};
+pub use contracts::{DryRun, Returned, Weight, code_hash, message};
 pub use identity::{
     DeviceKey, Enrollment, PasskeyAssertion, PasskeyRegistration, SessionRequest, UserId,
     passkey_device,
@@ -38,6 +38,15 @@ pub use identity::{
 pub use mock::{Mock, Origin, Reader};
 pub use protocol::AccountId32;
 pub use sube::{InvalidTransaction, ValidityError};
+
+/// The hash of Kreivo's block zero, which runtime upgrades do not change. On
+/// a fork it is the snapshot file's own header field: comparing with it names
+/// the chain, it does not authenticate the file.
+pub const KREIVO_GENESIS: [u8; 32] = [
+    0xc7, 0x10, 0xa5, 0xf1, 0x6a, 0xdc, 0x17, 0xbc, 0xd2, 0x12, 0xcf, 0xf0, 0xae, 0xdc, 0xbf, 0x1c,
+    0x12, 0x12, 0xa0, 0x43, 0xcd, 0xc0, 0xfb, 0x2d, 0xcb, 0xa8, 0x61, 0xef, 0xe5, 0x30, 0x5b, 0x01,
+];
+
 use worker::{Job, State};
 
 /// Requests waiting for the chain thread. Senders wait when it is full.

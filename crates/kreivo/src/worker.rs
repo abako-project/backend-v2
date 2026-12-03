@@ -76,8 +76,12 @@ impl State {
     async fn connect(url: &str) -> Result<Self> {
         let sube = Box::pin(Sube::connect(url)).await?;
         let pass = PassRuntimeConfig::discover(sube.metadata())?;
-        if sube.metadata().pallet_by_name("Contracts").is_none() {
-            return Err(Error::Invalid("the runtime has no Contracts pallet".into()));
+        for pallet in ["Contracts", "Assets"] {
+            if sube.metadata().pallet_by_name(pallet).is_none() {
+                return Err(Error::Invalid(format!(
+                    "the runtime has no {pallet} pallet"
+                )));
+            }
         }
         Ok(Self { sube, pass })
     }

@@ -47,6 +47,7 @@ optional:
   database: they describe the same marketplace.
 - `KREIVO_CONTRACTS_DIR`: the directory of `dao.contract` and `project.contract`
   ([bundles](../../bundles/README.md); `/app/bundles` in the image).
+  A saved fork starts again only with the bundles it was deployed from.
 - `DERIVATION_SECRET_FILE`: a secret of at least 32 bytes that every password's
   device key is derived with. Losing it locks every account.
 - `BOOTSTRAP_ADMIN_PASSWORD_FILE`: initial administrator password file.

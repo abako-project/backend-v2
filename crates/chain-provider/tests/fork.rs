@@ -44,6 +44,48 @@ async fn provider(data_dir: PathBuf) -> Outcome<Provider> {
     provider_in(data_dir, None).await
 }
 
+/// A provider from `snapshot` with the bundles of `contracts`.
+async fn provider_from(
+    data_dir: PathBuf,
+    snapshot: PathBuf,
+    contracts: &std::path::Path,
+) -> Outcome<Result<Provider, chain_provider::Error>> {
+    let operator = key(1)?;
+    Ok(Provider::open(
+        Config {
+            snapshot,
+            data_dir,
+            contracts_dir: contracts.into(),
+            mock_funding: true,
+            operator_user: OPERATOR.into(),
+            community: None,
+        },
+        Some(&operator),
+    )
+    .await)
+}
+
+/// A copy of the bundles whose `name` has one byte of its code changed.
+fn altered_bundles(name: &str) -> Outcome<PathBuf> {
+    let directory = data_dir(&format!("bundles-{name}"))?;
+    std::fs::create_dir_all(&directory)?;
+    for bundle in ["dao", "project"] {
+        let file = format!("{bundle}.contract");
+        std::fs::copy(
+            std::path::Path::new(CONTRACTS).join(&file),
+            directory.join(&file),
+        )?;
+    }
+    let path = directory.join(format!("{name}.contract"));
+    let mut bundle: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    let wasm = bundle["source"]["wasm"].as_str().ok_or("no wasm")?;
+    let last = if wasm.ends_with('0') { '1' } else { '0' };
+    let altered = format!("{}{last}", &wasm[..wasm.len() - 1]);
+    bundle["source"]["wasm"] = altered.into();
+    std::fs::write(&path, serde_json::to_vec(&bundle)?)?;
+    Ok(directory)
+}
+
 /// A provider whose accounts join this community, if there is one.
 async fn provider_in(data_dir: PathBuf, community: Option<u16>) -> Outcome<Provider> {
     Ok(Provider::open(
@@ -183,12 +225,70 @@ async fn a_worker_registers_and_the_provider_resumes() -> Outcome {
     first.task_state().await?;
     drop(first);
 
+    // A saved fork is not resumed with other bundles than it was deployed
+    // from, and a refused start leaves it as it was.
+    let snapshot: PathBuf = std::env::var("KREIVO_FORK_SNAPSHOT")?.into();
+    for (name, refusal) in [
+        ("dao", "does not run the Dao bundle's code"),
+        ("project", "does not instantiate the Project bundle's code"),
+    ] {
+        let bundles = altered_bundles(name)?;
+        let refused = provider_from(directory.clone(), snapshot.clone(), &bundles)
+            .await?
+            .err()
+            .map(|error| error.to_string());
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|error| error.contains(refusal)),
+            "{refused:?}"
+        );
+        std::fs::remove_dir_all(bundles)?;
+    }
+
     // The saved fork and state come back; sessions do not.
     let again = provider(directory.clone()).await?;
     assert_eq!(again.info().await?, info);
     assert_eq!(again.receipt(receipt.operation_id).await?, Some(receipt));
     assert_eq!(again.nonce(alice).await?.nonce, 2);
     assert!(!again.has_session(alice)?);
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "needs KREIVO_FORK_SNAPSHOT"]
+async fn a_snapshot_of_another_chain_is_refused() -> Outcome {
+    // The same snapshot, with one byte of the genesis hash in its header
+    // changed.
+    let mut bytes = std::fs::read(std::env::var("KREIVO_FORK_SNAPSHOT")?)?;
+    let at = bytes
+        .get(..64)
+        .and_then(|header| {
+            header
+                .windows(32)
+                .position(|window| window == kreivo::KREIVO_GENESIS)
+        })
+        .ok_or("the snapshot's header does not hold Kreivo's genesis hash")?;
+    let byte = bytes.get_mut(at).ok_or("header")?;
+    *byte ^= 1;
+    let directory = data_dir("other-chain")?;
+    std::fs::create_dir_all(&directory)?;
+    let other = directory.join("other.snap");
+    std::fs::write(&other, bytes)?;
+    let data = directory.join("data");
+    let refused = provider_from(data.clone(), other, std::path::Path::new(CONTRACTS))
+        .await?
+        .err()
+        .map(|error| error.to_string());
+    assert!(
+        refused
+            .as_deref()
+            .is_some_and(|error| error.contains("the chain is not Kreivo")),
+        "{refused:?}"
+    );
+    // Nothing was written before the refusal.
+    assert!(!data.join("onboarding.seed").exists());
     std::fs::remove_dir_all(directory)?;
     Ok(())
 }
