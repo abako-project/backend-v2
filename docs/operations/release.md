@@ -8,7 +8,7 @@ Before marking a feature complete, run its acceptance checks and applicable [ver
 
 Pushing a tag that matches `v*.*.*` runs `.github/workflows/release.yml`:
 
-1. **verify** calls the shared Verify workflow, requiring the tagged commit to belong to `master`. It runs `bash scripts/verify.sh app`, including disposable PostgreSQL tests and the frontend WASM check, with Rust 1.96.1, the compiler used by `infra/backend.Dockerfile`. Its `fork` job runs `bash scripts/verify.sh fork`, including the end-to-end scenarios, on the pinned snapshot of Kreivo, so the release that holds the snapshot must exist. The same checks run on PRs and pushes to `master`.
+1. **verify** calls the shared Verify workflow, requiring the tagged commit to belong to `master`. It runs `bash scripts/verify.sh app`, including disposable PostgreSQL tests and the frontend WASM check, with Rust 1.96.1, the compiler used by `infra/backend.Dockerfile`. Its `fork` job runs `bash scripts/verify.sh fork`, including the end-to-end scenarios, on the pinned snapshot of Kreivo, so the release that holds the snapshot must exist. Its `dependencies` job runs `cargo deny` and `cargo audit` on the workspace. The same checks run on PRs and pushes to `master`.
 2. **publish** builds the `api` target of `infra/backend.Dockerfile` and pushes it to GHCR. It runs only if verify passes.
 
 The registry namespace is the lowercase GitHub repository owner, derived at
@@ -36,7 +36,7 @@ Each release gets these tags. `v1.4.2` is shown as an example:
 
 A prerelease such as `v1.5.0-rc.1` gets only its exact tag. It never moves `latest` or a release line.
 
-`cargo deny check` and `cargo audit` are not release gates yet, because the dependency policy currently fails under the checked-in configuration. See [current dependency findings](../security/supply-chain.md). Signed images, published SBOMs, vulnerability scans and promotion/rollback automation are not implemented.
+Advisories are fetched when verify runs, so one published since the last pull request can block a release. See [current dependency findings](../security/supply-chain.md). Signed images, published SBOMs, vulnerability scans and promotion/rollback automation are not implemented.
 
 ### GHCR access
 
