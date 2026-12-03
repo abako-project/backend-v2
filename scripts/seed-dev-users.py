@@ -22,7 +22,7 @@ def seed(base, admin_password):
     skills = [skill["id"] for skill in catalog["skills"]]
     poc.require(roles and skills, "catalog seed is missing")
     workers = {worker["account"]: worker for worker in admin.request("GET", "/api/workers")}
-    accounts = []
+    accounts, balances = [], {}
     for kind, count in (("worker", 10), ("coordinator", 3), ("client", 3)):
         for index in range(1, count + 1):
             username, name = f"{kind}{index}", f"{kind.title()} {index}"
@@ -60,8 +60,10 @@ def seed(base, admin_password):
             if available < 1000:
                 deposit = actor.command("POST", "/api/bramp/deposits", {"amount": str(1000 - available)})
                 admin.command("POST", "/api/admin/bramp/deposits/" + deposit["receipt"]["createdEntityId"] + "/confirm")
-            poc.require(int(actor.request("GET", "/api/balance")["available"]) >= 1000, "fixture balance missing")
+            available = int(actor.request("GET", "/api/balance")["available"])
+            poc.require(available >= 1000, "fixture balance missing")
             accounts.append(account)
+            balances[username] = (account, available)
             print(f"Ready: {username} ({name})")
     directory = admin.request("GET", "/api/workers")
     fixtures = [worker for worker in directory if worker["account"] in accounts]
@@ -69,6 +71,7 @@ def seed(base, admin_password):
     poc.require(sum(worker["mode"] == "Coordinator" and worker["coordinatorEligible"] for worker in fixtures) == 3,
                 "wrong coordinator count")
     print("Verified: 10 workers, 3 coordinators, 3 clients; at least 1000 mock payment units each.")
+    return balances
 
 
 if __name__ == "__main__":

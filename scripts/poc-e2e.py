@@ -692,8 +692,11 @@ def seed_development_actors(base, admin_password, _proxy):
     spec = importlib.util.spec_from_file_location("seed_dev_users", ROOT / "scripts/seed-dev-users.py")
     seeding = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(seeding)
-    for _ in range(2):
-        seeding.seed(base, admin_password)
+    # Its requests are scanned for the secrets as this module's are.
+    seeding.poc.Client = Client
+    first = seeding.seed(base, admin_password)
+    require(seeding.seed(base, admin_password) == first,
+            "a second seeding changed an actor's account or balance")
 
 
 def run_on_fork(binaries, snapshot, scenario=exercise):
