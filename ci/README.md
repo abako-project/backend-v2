@@ -47,7 +47,8 @@ bash scripts/verify.sh fork
 the `catch_up` example of `kreivo`, so that each fork it starts does not.
 Then it runs the fork tests of `kreivo`, `chain-provider` and `api`, and the
 end-to-end scenarios, among them the seeding of the development actors
-(`scripts/seed-dev-users.py`), twice: as they are, and with
+(`scripts/seed-dev-users.py`) and a command whose save fails, after which
+the API exits and the scenario starts it again, twice: as they are, and with
 `KREIVO_COMMUNITY=4242`, where every account is in a community whose usage
 subscription pays its fees.
 The checks build in release mode: the fork runs Kreivo's runtime in an
