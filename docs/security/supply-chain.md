@@ -21,7 +21,7 @@ The Git source allowance is limited to SQLx and virto-sdk and requires an
 explicit branch or stronger pin.
 
 The `dependencies` job of continuous integration runs `cargo deny check` and
-`cargo audit` on the root workspace (`bash scripts/verify.sh dependencies`).
+`cargo audit` on the workspace (`bash scripts/verify.sh dependencies`).
 Its exceptions are in [deny.toml](../../deny.toml), each with its reason;
 `cargo audit` ignores the one vulnerability, in `.cargo/audit.toml`, and only
 warns about unmaintained crates:
@@ -40,8 +40,8 @@ locked but not compiled. Advisories are fetched when the check runs: one
 published after a merge fails the next run, of a pull request or of a release.
 
 The `kreivo` crate ([Kreivo backend](https://github.com/abako-project/backend-v2/issues/46)) adds `sube`, `pass` and `libwallet` from the virto-sdk Git repository at a pinned
-revision. They and `scale-serialization` are GPL-3.0-or-later, and the root
-policy allows that license for those crates by name, with `sube-fork` and
+revision. They and `scale-serialization` are GPL-3.0-or-later, and
+`deny.toml` allows that license for those crates by name, with `sube-fork` and
 `smoldot` under the crate's `fork` feature. The API links the crate with `fork`
 in every build, so an API binary is distributed under the GPL; whether every
 build should link the fork is open in the issue above.

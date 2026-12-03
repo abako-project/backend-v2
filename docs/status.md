@@ -25,7 +25,7 @@ Implemented behavior is not a claim of deployment or production readiness.
 | Execution | The Dao and Project contracts on an in-process fork of Kreivo, with the real Kreivo runtime |
 | Recovery | Fresh development initialization; the fork and its records are saved beside PostgreSQL after every command and every account transaction that succeeds |
 
-Compose, the preview and continuous integration run the API on a fork only:
+Compose, the preview's files and continuous integration run the API on a fork only:
 nothing is submitted to live Kreivo, accounts get their balance directly, and
 CI runs it on a pinned snapshot of Kreivo. Without `KREIVO_URL` the API
 expects the removed wallet and provider services, which nothing here runs. [Running on Kreivo](https://github.com/abako-project/backend-v2/issues/46)
@@ -54,10 +54,12 @@ The fork of Kreivo is the only execution engine. Controlled-host performance
 acceptance and frontend deployment verification remain open. Development starts
 with clean matching data; no historical migration is provided.
 
-Application dependency findings and the unresolved project-license notice remain
-in [supply-chain status](security/supply-chain.md). Functional tests do not waive them.
+The `dependencies` job of continuous integration checks licences, sources and
+advisories before a release. Its exceptions and the unresolved project-license
+notice are in [supply-chain status](security/supply-chain.md).
 
 The independent marketplace frontend's task-result/notification compatibility was
 prepared in [PR 55](https://github.com/abako-project/abako-web/pull/55). Source review
 is not evidence of a deployed browser cutover. The [preview guide](operations/digesta-backend-preview.md)
-describes the existing mock-backed environment; source changes do not deploy it.
+describes the running environment, on the removed services, and the files for
+one on a fork; source changes do not deploy it.
