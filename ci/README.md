@@ -118,18 +118,17 @@ bash scripts/verify.sh dependencies
 ```
 
 The dependency command runs both cargo-deny and cargo-audit and fails if either
-fails or is unavailable. These checks remain separate from the application gate:
-existing license/advisory-policy findings are documented in
-[supply-chain status](../docs/security/supply-chain.md). Application verification
-passing does not mean the dependency policy passes.
+fails or is unavailable. The `dependencies` job of Verify runs it. Its exceptions
+are explained in [supply-chain status](../docs/security/supply-chain.md).
 
 Coverage (`--coverage`) and nightly/Miri (`--miri`) are opt-in installer choices.
 Their installation does not run those checks or establish coverage evidence.
 
 ## GitHub Actions and delivery
 
-[Verify](../.github/workflows/verify.yml) runs `scripts/verify.sh app` and, in
-its `fork` job, `scripts/verify.sh fork` for pull requests and pushes to
+[Verify](../.github/workflows/verify.yml) runs `scripts/verify.sh app`,
+`scripts/verify.sh dependencies` in its `dependencies` job and
+`scripts/verify.sh fork` in its `fork` job, for pull requests and pushes to
 `master`. It is also the reusable verification job called by [Release](../.github/workflows/release.yml). CI installs native PostgreSQL
 server tools and the same pinned Rust toolchain/target; it requires no agent
 bootstrap or model credentials. Third-party actions remain SHA-pinned, checkout
@@ -138,8 +137,7 @@ credentials are not persisted, and verification has read-only repository access.
 Version tags still require the tagged commit to belong to `master`. Only after
 shared verification succeeds does Release publish the three backend images.
 The provider image is now `digesta-contract-provider`; see [release policy](../docs/operations/release.md).
-The container/gateway and dependency-policy commands are explicit separate checks,
-not silently included in the PR application gate.
+The container/gateway command is a separate check, not run by Verify.
 
 Record the tested commit, commands, results and limitations when reporting
 verification. Signed images, SBOMs and production promotion are not established
@@ -151,9 +149,8 @@ SDK integration has a separate owner-approved, exact-lock dependency check:
 bash scripts/verify.sh contract-provider-dependencies
 ```
 
-The SDK policy expires on 2026-12-01 and accepts only its recorded package/version
-licenses and advisory IDs. A changed SDK lock requires a new review. The root
-application policy and its existing findings remain unchanged.
+The SDK policy expired on 2026-12-01 and accepts only its recorded package/version
+licenses and advisory IDs. A changed SDK lock requires a new review.
 
 The application workflow checks both workspaces and the exact-lock SDK policy.
 It installs the reviewed cargo-deny 0.20.2 with locked tool dependencies. The same

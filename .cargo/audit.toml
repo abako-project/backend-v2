@@ -1,0 +1,4 @@
+# cargo audit reads this. The reason is in deny.toml, which cargo deny reads.
+# cargo audit only warns about unmaintained crates, so they are not listed.
+[advisories]
+ignore = ["RUSTSEC-2026-0620"]

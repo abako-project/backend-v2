@@ -1,6 +1,15 @@
+[graph]
+all-features = true
+
 [advisories]
 yanked = "deny"
-ignore = []
+# Each entry names why the advisory does not apply, or why it cannot be acted
+# on until a dependency moves.
+ignore = [
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 (through schnorrkel, ed25519-zebra and x25519-dalek) uses its AVX-512 backend only when built with a nightly compiler; rust-toolchain.toml and the Dockerfiles pin stable 1.96.1. Fixed only in 5.1, which schnorrkel 0.11 does not accept" },
+  { id = "RUSTSEC-2025-0161", reason = "libsecp256k1 is unmaintained; smoldot, which the kreivo crate links under its fork feature, still requires it (7.0.0 too)" },
+  { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained; a compile-time macro that leptos, in apps/example-web, still requires" },
+]
 
 [licenses]
 confidence-threshold = 0.93
@@ -25,6 +34,15 @@ exceptions = [
   { allow = ["GPL-3.0-or-later"], crate = "scale-serialization" },
   { allow = ["GPL-3.0-or-later"], crate = "sube-fork" },
   { allow = ["GPL-3.0-or-later WITH Classpath-exception-2.0"], crate = "smoldot" },
+  # Public-domain and Boost licences of single crates: smoldot's
+  # constant_time_eq, the wallet's bip39 crates (through subxt-signer), and
+  # leptos' in apps/example-web.
+  { allow = ["CC0-1.0"], crate = "constant_time_eq@0.1.5" },
+  { allow = ["CC0-1.0"], crate = "bip39" },
+  { allow = ["CC0-1.0"], crate = "bitcoin_hashes" },
+  { allow = ["CC0-1.0"], crate = "hex-conservative" },
+  { allow = ["CC0-1.0"], crate = "base16" },
+  { allow = ["BSL-1.0"], crate = "xxhash-rust" },
 ]
 
 [bans]
