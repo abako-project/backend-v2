@@ -11,6 +11,7 @@ import argparse
 from contextlib import ExitStack
 from datetime import date, timedelta
 import http.cookiejar
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -686,6 +687,18 @@ def scan_secret_logs(logs):
                     f"{service} log disclosed {name}")
 
 
+def seed_development_actors(base, admin_password, _proxy):
+    """scripts/seed-dev-users.py, twice: the second run finds the actors and tops nothing up."""
+    spec = importlib.util.spec_from_file_location("seed_dev_users", ROOT / "scripts/seed-dev-users.py")
+    seeding = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(seeding)
+    # Its requests are scanned for the secrets as this module's are.
+    seeding.poc.Client = Client
+    first = seeding.seed(base, admin_password)
+    require(seeding.seed(base, admin_password) == first,
+            "a second seeding changed an actor's account or balance")
+
+
 def run_on_fork(binaries, snapshot, scenario=exercise):
     """Run a scenario against one API process that runs the contracts on a Kreivo fork.
 
@@ -740,5 +753,6 @@ if __name__ == "__main__":
     parser.add_argument("--kreivo-snapshot", type=Path, required=True,
                         help="the snapshot of Kreivo the API forks")
     arguments = parser.parse_args()
-    for scenario in (exercise, exercise_multi_milestone, exercise_dispute, exercise_auxiliary):
+    for scenario in (exercise, exercise_multi_milestone, exercise_dispute, exercise_auxiliary,
+                     seed_development_actors):
         run_on_fork(arguments.binaries.resolve(), arguments.kreivo_snapshot.resolve(), scenario)
