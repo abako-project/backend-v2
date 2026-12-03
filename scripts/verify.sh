@@ -44,7 +44,7 @@ case "${1:-app}" in
   dependencies)
     # Run both tools, preserving a failing result from either.
     result=0
-    cargo deny check || result=1
+    cargo deny --locked check || result=1
     cargo audit || result=1
     exit "$result"
     ;;
