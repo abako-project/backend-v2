@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The API refuses to start on a snapshot that is not of Kreivo, on a runtime
+  without the Contracts, Assets and pass pallets, and on a saved fork whose
+  Dao does not run the code of the contract bundles it is given, or whose
+  accounting does not reach the asset extension.
 - The API requires `KREIVO_URL`. `CUSTODY_URL`, `MOCK_PROVIDER_URL` and
   `INTERNAL_SERVICE_TOKEN_FILE` are no longer read, and a passkey is only a
   device of a pass account. `contracts/openapi.json` describes the session

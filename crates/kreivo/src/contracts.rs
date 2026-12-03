@@ -61,6 +61,12 @@ pub struct DryRun {
     pub outcome: core::result::Result<Returned, String>,
 }
 
+/// The hash pallet-contracts gives `code`: BLAKE2b-256 of the WASM.
+#[must_use]
+pub fn code_hash(code: &[u8]) -> [u8; 32] {
+    Blake2b::<U32>::digest(code).into()
+}
+
 /// The input of an ink! message or constructor: the selector of `name`, then
 /// its SCALE-encoded arguments.
 #[must_use]

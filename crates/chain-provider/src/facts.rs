@@ -30,6 +30,14 @@ pub(crate) fn next_task_id(reader: &mut kreivo::Reader<'_>, state: &State) -> Re
     let header: Dao = Storage::new(reader).entry(&state.dao, 0u32)?;
     Ok(header.next_task_id)
 }
+/// The hash of the Project code the Dao at `dao` instantiates, once set.
+pub(crate) fn project_code(
+    reader: &mut kreivo::Reader<'_>,
+    dao: &Account,
+) -> Result<Option<[u8; 32]>, Error> {
+    let header: Dao = Storage::new(reader).entry(dao, 0u32)?;
+    Ok(header.project_code)
+}
 pub(crate) fn deposit(
     reader: &mut kreivo::Reader<'_>,
     state: &State,
@@ -84,7 +92,7 @@ struct Dao {
     _proposals: Vec<EntityId>,
     score_policy: ScorePolicy,
     compensation_policy: CompensationPolicy,
-    _project_code: Option<[u8; 32]>,
+    project_code: Option<[u8; 32]>,
     #[codec(skip)]
     projects: Vec<EntityId>,
     next_task_id: u32,

@@ -29,7 +29,7 @@ use libwallet::{Pair, Signer};
 use tokio::sync::{mpsc, oneshot};
 use zeroize::Zeroizing;
 
-pub use contracts::{DryRun, Returned, Weight, message};
+pub use contracts::{DryRun, Returned, Weight, code_hash, message};
 pub use identity::{
     DeviceKey, Enrollment, PasskeyAssertion, PasskeyRegistration, SessionRequest, UserId,
     passkey_device,
@@ -37,6 +37,15 @@ pub use identity::{
 #[cfg(feature = "fork")]
 pub use mock::{Mock, Origin, Reader};
 pub use protocol::AccountId32;
+
+/// The hash of Kreivo's block zero, read from the pinned snapshot
+/// `kreivo-41144847` (block 41144847, runtime spec 136). A runtime upgrade
+/// does not change it. On a fork it is the snapshot file's own header field:
+/// comparing with it names the chain, it does not authenticate the file.
+pub const KREIVO_GENESIS: [u8; 32] = [
+    0xc7, 0x10, 0xa5, 0xf1, 0x6a, 0xdc, 0x17, 0xbc, 0xd2, 0x12, 0xcf, 0xf0, 0xae, 0xdc, 0xbf, 0x1c,
+    0x12, 0x12, 0xa0, 0x43, 0xcd, 0xc0, 0xfb, 0x2d, 0xcb, 0xa8, 0x61, 0xef, 0xe5, 0x30, 0x5b, 0x01,
+];
 pub use sube::{InvalidTransaction, ValidityError};
 use worker::{Job, State};
 

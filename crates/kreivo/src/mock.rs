@@ -373,6 +373,30 @@ impl Reader<'_> {
         })
     }
 
+    /// The hash of the code `contract` runs, as its `ContractInfoOf` names it.
+    pub fn code_hash(&self, contract: AccountId32) -> Result<[u8; 32]> {
+        let metadata = self.state.sube.metadata();
+        let contracts = metadata
+            .pallet_by_name("Contracts")
+            .ok_or_else(|| Error::Decode("no Contracts pallet".into()))?;
+        let entry = StorageKey::build_with_registry(
+            &metadata.registry,
+            contracts,
+            "ContractInfoOf",
+            &[hex0x(contract.as_bytes())],
+        )?;
+        let fork = self.fork.borrow();
+        let info = fork
+            .storage(fork.head_index(), None, &entry.key())
+            .ok_or_else(|| Error::Invalid(format!("{contract} is not a contract")))?;
+        // The code hash is an `H256`: a newtype around 32 bytes.
+        let field = scales::Value::new(&info, entry.ty, &metadata.registry).field("code_hash");
+        field
+            .and_then(|hash| hash.inner().unwrap_or(hash).as_bytes())
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+            .ok_or_else(|| Error::Decode("ContractInfo has no 32-byte code_hash".into()))
+    }
+
     /// The head's time, in milliseconds since the Unix epoch.
     pub fn timestamp(&self) -> Result<u64> {
         self.state.timestamp()

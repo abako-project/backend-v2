@@ -164,6 +164,17 @@ fn random<const N: usize>() -> Result<[u8; N], Error> {
     Ok(bytes)
 }
 
+/// Whether the Dao refused `configure_accounting` as already configured: the
+/// only refusal that comes after its balance was read through the asset
+/// extension.
+fn accounting_fixed(returned: &kreivo::Returned) -> bool {
+    returned.reverted
+        && <Result<Result<(), String>, u8> as parity_scale_codec::DecodeAll>::decode_all(
+            &mut &returned.data[..],
+        )
+        .is_ok_and(|answer| answer == Ok(Err("money_configuration_fixed".into())))
+}
+
 fn code(directory: &Path, name: &str) -> Result<Vec<u8>, Error> {
     let bundle: serde_json::Value =
         serde_json::from_slice(&std::fs::read(directory.join(format!("{name}.contract")))?)
@@ -277,6 +288,9 @@ impl Provider {
         };
         let chain = Chain::connect(&format!("fork:{}", source.display())).await?;
         let info = chain.info().await?;
+        if info.genesis != kreivo::KREIVO_GENESIS {
+            return Err(Error::Invariant("the snapshot is not of Kreivo"));
+        }
         let onboarding = load_or_create_key(&config.data_dir.join("onboarding.seed"))?;
         // A snapshot is as old as the day it was taken.
         chain.mock().catch_up(now_ms()?).await?;
@@ -324,6 +338,7 @@ impl Provider {
                     "the saved fork was set up with another community, or with none",
                 ));
             }
+            provider.check_contracts(&config, state.dao).await?;
             provider.replace(state)?;
             // The keys of the sessions open at the last stop are gone.
             provider.end_sessions(u64::MAX).await?;
@@ -412,10 +427,52 @@ impl Provider {
                 "configure",
             )?;
         }
+        self.check_contracts(config, state.dao).await?;
         inner
             .ready
             .store(true, std::sync::atomic::Ordering::Release);
         self.commit(state, true).await
+    }
+
+    /// The Dao at `dao` runs the code of the Dao bundle and instantiates the
+    /// Project bundle's, and its accounting reaches the asset extension. A
+    /// saved fork deployed from other bundles is refused, not migrated.
+    async fn check_contracts(&self, config: &Config, dao: Account) -> Result<(), Error> {
+        let bundle = |name| {
+            code(&config.contracts_dir, name)
+                .map(|code| kreivo::code_hash(&code))
+                .map_err(|_| Error::Invariant("the contract bundles cannot be read"))
+        };
+        let (dao_code, project_code) = (bundle("dao")?, bundle("project")?);
+        let operator = self.0.operator;
+        let input = message("configure_accounting", config.mock_funding);
+        let returned = self
+            .0
+            .chain
+            .mock()
+            .read(move |reader| {
+                if reader.code_hash(dao)? != dao_code {
+                    return Err(Error::Invariant(
+                        "the Dao on the fork does not run the Dao bundle's code",
+                    ));
+                }
+                if crate::facts::project_code(reader, &dao)? != Some(project_code) {
+                    return Err(Error::Invariant(
+                        "the Dao on the fork does not instantiate the Project bundle's code",
+                    ));
+                }
+                // Configured accounting refuses to be configured again, after
+                // reading the Dao's balance through the asset extension.
+                Ok(reader.query(operator, dao, &input)?)
+            })
+            .await??;
+        if accounting_fixed(&returned) {
+            Ok(())
+        } else {
+            Err(Error::Invariant(
+                "the Dao's accounting does not reach the asset extension",
+            ))
+        }
     }
 
     /// The state as it is now.
@@ -1395,5 +1452,54 @@ impl ProviderApi for Provider {
     ) -> transport::Result<protocol::WithdrawalView> {
         self.read(move |reader, state| reads::bramp_withdrawal(reader, state, origin, id))
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use parity_scale_codec::Encode;
+
+    type Outcome = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn each_bundle_names_the_hash_pallet_contracts_gives_its_code() -> Outcome {
+        let directory = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../bundles"));
+        for name in ["dao", "project"] {
+            let bundle: serde_json::Value = serde_json::from_slice(&std::fs::read(
+                directory.join(format!("{name}.contract")),
+            )?)?;
+            let hash: String = kreivo::code_hash(&code(directory, name)?)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            assert_eq!(bundle["source"]["hash"], format!("0x{hash}"), "{name}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_configured_accounting_shows_the_asset_extension_answered() {
+        let answer = |reverted, error: &str| kreivo::Returned {
+            reverted,
+            data: Ok::<Result<(), String>, u8>(Err(error.into())).encode(),
+        };
+        assert!(accounting_fixed(&answer(true, "money_configuration_fixed")));
+        for refusal in [
+            "asset_transfer_failed",
+            "invalid_asset_state",
+            "project_code_missing",
+        ] {
+            assert!(!accounting_fixed(&answer(true, refusal)));
+        }
+        assert!(!accounting_fixed(&answer(
+            false,
+            "money_configuration_fixed"
+        )));
+        let configured = kreivo::Returned {
+            reverted: false,
+            data: Ok::<Result<(), String>, u8>(Ok(())).encode(),
+        };
+        assert!(!accounting_fixed(&configured));
     }
 }
