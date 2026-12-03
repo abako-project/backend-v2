@@ -160,6 +160,16 @@ impl Chain {
         }
     }
 
+    /// Whether the chain stopped after a write it did not save: the process
+    /// is to restart, which resumes the chain's last save.
+    pub(crate) fn stopped(&self) -> bool {
+        match self {
+            Self::Kreivo(chain) => chain.stopped(),
+            #[cfg(test)]
+            Self::Fake(fake) => fake.stopped(),
+        }
+    }
+
     /// Move the fork's clock to the wall clock.
     pub(crate) async fn tick(&self) -> Result<(), Error> {
         match self {

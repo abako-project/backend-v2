@@ -739,14 +739,10 @@ async fn advance(app: &App, job: &mut Job, time: i64) -> Result<(), Error> {
             Err(Error::NotFound) => {}
             Err(error) => return Err(error),
         }
-        if time >= job.expires || job.attempts >= 5 {
-            job.terminal(
-                ProviderOperationStatus::OutcomeUnknown,
-                "reconciliation_pending",
-            );
-            job.next = time + 30;
-            return Ok(());
-        }
+        // No receipt: the call did not run. A write the chain may hold
+        // unsaved stops the chain until a restart resumes its last save, so
+        // the call is sent again, even after it expired: the answer is its
+        // receipt or a refusal.
     } else if time >= job.expires {
         job.terminal(ProviderOperationStatus::Expired, "expired");
         return Ok(());
@@ -756,7 +752,6 @@ async fn advance(app: &App, job: &mut Job, time: i64) -> Result<(), Error> {
     if signed.call != call {
         return Err(Error::Internal);
     }
-    let prior_submission = job.submitted;
     // This durable marker precedes sending any bytes. A crash here is uncertain, never rejected.
     job.submitted = true;
     job.status = ProviderOperationStatus::Submitted;
@@ -772,8 +767,9 @@ async fn advance(app: &App, job: &mut Job, time: i64) -> Result<(), Error> {
     if status.is_success() {
         return finalize(job, &call, &response.decode()?);
     }
-    if !prior_submission && status.is_client_error() && !matches!(status.as_u16(), 408 | 429) {
-        // A first, explicit HTTP rejection establishes no execution of this immutable call.
+    if status.is_client_error() && !matches!(status.as_u16(), 408 | 429) {
+        // A refusal comes after the receipt check: this immutable call was
+        // not run, now or before.
         job.terminal(ProviderOperationStatus::Rejected, "provider_rejected");
         return Ok(());
     }

@@ -70,6 +70,8 @@ struct FakeAccounts {
     devices: BTreeMap<String, (AccountId32, AccountId32)>,
     /// Until when each account's session lasts.
     sessions: BTreeMap<AccountId32, u64>,
+    /// Whether a write reached the chain and was not saved.
+    stopped: bool,
 }
 type ChainResult<T> = Result<T, chain_provider::Error>;
 impl FakeChain {
@@ -78,6 +80,13 @@ impl FakeChain {
     }
     pub(crate) fn no_passkeys() -> chain_provider::Error {
         chain_provider::Error::Provider(chain_provider::transport::Error::unavailable())
+    }
+    pub(crate) fn stopped(&self) -> bool {
+        self.accounts().is_ok_and(|accounts| accounts.stopped)
+    }
+    pub(crate) fn stop(&self) -> ChainResult<()> {
+        self.accounts()?.stopped = true;
+        Ok(())
     }
     fn accounts(&self) -> ChainResult<std::sync::MutexGuard<'_, FakeAccounts>> {
         self.accounts

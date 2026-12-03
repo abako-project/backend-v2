@@ -58,6 +58,10 @@ async fn main() -> Result<(), Error> {
                 _ = ticker.changed() => return Ok(()),
             }
             auth::passkeys::chain::purge(&ticking);
+            if ticking.chain.stopped() {
+                tracing::error!("the chain stopped: exiting to resume its last save");
+                return Err(Error::Dependency);
+            }
             if let Err(error) = ticking.chain.tick().await {
                 tracing::warn!(%error, "the fork's clock was not moved");
             }
