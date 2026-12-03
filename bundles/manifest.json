@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sourceRepository": "git@github.com:abako-dev/contracts.git",
+  "sourceRepository": "git@github.com:digesta-project/contracts.git",
   "sourceCommit": "27e109e60324808a1d5808b2033ce37a12f77d5a",
   "contractToolchain": {
     "ink": "5.1.1",

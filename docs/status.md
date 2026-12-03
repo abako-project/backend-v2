@@ -1,8 +1,8 @@
 # Capabilities and limits
 
 This describes the current source. Verification belongs to the revision and
-commands recorded in the [backend review](https://github.com/abako-project/backend-v2/pull/24)
-and [paired contracts review](https://github.com/abako-dev/contracts/pull/21).
+commands recorded in the [backend review](https://github.com/digesta-project/digesta-backend-v2/pull/24)
+and [paired contracts review](https://github.com/digesta-project/contracts/pull/21).
 Implemented behavior is not a claim of deployment or production readiness.
 
 ## Implemented
@@ -28,7 +28,7 @@ Implemented behavior is not a claim of deployment or production readiness.
 Compose, the preview's files and continuous integration run the API on a fork only:
 nothing is submitted to live Kreivo, accounts get their balance directly, and
 CI runs it on a pinned snapshot of Kreivo. Without `KREIVO_URL` the API
-expects the removed wallet and provider services, which nothing here runs. [Running on Kreivo](https://github.com/abako-project/backend-v2/issues/46)
+expects the removed wallet and provider services, which nothing here runs. [Running on Kreivo](https://github.com/digesta-project/digesta-backend-v2/issues/46)
 tracks the rest. Both application contracts use ordinary ink storage; no custom
 paging helper or onchain URL parser is used. Metadata and task ownership are
 described in [architecture](architecture.md).
@@ -59,7 +59,7 @@ advisories before a release. Its exceptions and the unresolved project-license
 notice are in [supply-chain status](security/supply-chain.md).
 
 The independent marketplace frontend's task-result/notification compatibility was
-prepared in [PR 55](https://github.com/abako-project/abako-web/pull/55). Source review
+prepared in [PR 55](https://github.com/digesta-project/digesta-web/pull/55). Source review
 is not evidence of a deployed browser cutover. The [preview guide](operations/digesta-backend-preview.md)
 describes the running environment, on the removed services, and the files for
 one on a fork; source changes do not deploy it.

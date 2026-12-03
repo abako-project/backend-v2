@@ -1,7 +1,7 @@
 # chain-provider
 
 The Dao and Project contracts on a fork of Kreivo, in the API's process. It
-is part of [moving the backend to Kreivo](https://github.com/abako-project/backend-v2/issues/46).
+is part of [moving the backend to Kreivo](https://github.com/digesta-project/digesta-backend-v2/issues/46).
 
 The API's business call sites and its operation pipeline talk to a provider
 interface, for everything about the contracts, and a wallet interface, for
