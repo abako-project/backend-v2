@@ -2,7 +2,7 @@
 
 The backend's client for Kreivo, built on
 [sube](https://github.com/virto-network/virto-sdk/tree/main/crates/sube). It is
-part of [moving the backend to Kreivo](https://github.com/abako-project/backend-v2/issues/46). The API
+part of [moving the backend to Kreivo](https://github.com/digesta-project/digesta-backend-v2/issues/46). The API
 uses it through [chain-provider](../chain-provider/README.md) when it runs the
 contracts on a fork.
 

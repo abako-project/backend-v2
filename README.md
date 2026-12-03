@@ -54,7 +54,7 @@ and recovery boundaries.
 | [bloque](crates/bloque-rs/README.md) | Standalone unofficial Bloque client; not an active backend integration |
 | `infra/` | Compose, images, gateway and preview deployment tooling |
 
-The contracts' [source](https://github.com/abako-dev/contracts) contains Dao,
+The contracts' [source](https://github.com/digesta-project/contracts) contains Dao,
 Calendar and Project; [bundles](bundles/README.md) names the commit and how to
 rebuild them.
 
@@ -87,7 +87,7 @@ fork of Kreivo and the end-to-end scenarios, dependency policy, containers and
 browser limits. Use on-disk
 `TMPDIR` and Cargo output directories when `/tmp` is RAM-backed.
 
-Features and their requirements are planned in [GitHub issues](https://github.com/abako-project/backend-v2/issues); the repository documents what the code does.
+Features and their requirements are planned in [GitHub issues](https://github.com/digesta-project/digesta-backend-v2/issues); the repository documents what the code does.
 [Contributing](CONTRIBUTING.md) describes changes and review.
 [Recovery](docs/operations/disaster-recovery.md) and [security findings](docs/security/supply-chain.md) cover operational limits.
 Record commands, results and tested revisions in PRs; historical development notes

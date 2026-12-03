@@ -30,6 +30,6 @@ features, exact source/version, maintenance, MSRV, license and unsafe/native/cry
 implications in the PR. Use primary package metadata. Follow the approval boundaries
 in [Contributing](../CONTRIBUTING.md) and run applicable native/WASM and policy checks.
 
-Historical selection evidence remains in [Git](https://github.com/abako-project/backend-v2/tree/1964a56d88bc31f652af7151841023c6aa53e896/docs/dependencies),
+Historical selection evidence remains in [Git](https://github.com/digesta-project/digesta-backend-v2/tree/1964a56d88bc31f652af7151841023c6aa53e896/docs/dependencies),
 including the accepted URL/tracing and Bloque TLS reviews. Current pinned versions
 come from lockfiles, not old version inventories.
