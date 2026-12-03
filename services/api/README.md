@@ -89,9 +89,6 @@ lifetime is the session's.
   ties a passkey to the host of the page that created it. The API does not
   start unless `WEBAUTHN_RP_ID` is the host of `WEBAUTHN_ORIGIN`.
 - `ENABLE_MOCK_FUNDING` reaches the Dao at the fork's first start only.
-- A command whose submission ends without saying whether it was included is
-  sent again, and can then run twice or be recorded as refused though it
-  took effect ([limits](../../crates/chain-provider/README.md#limits)).
 - A login with a passkey uses the passkey registered last.
 - A password that is lost cannot be reset: nothing but its device, or a
   passkey for the calls a passkey may make, speaks for the account.
@@ -107,10 +104,17 @@ supply an origin account.
 ## Delivery and recovery
 
 Operations are durably ordered per account and conditionally leased. Their exact
-SCALE payload is stored before submission. Ambiguous delivery remains
-`OutcomeUnknown`, blocks later operations for that account, and reconciles the
-existing receipt. It never silently creates a replacement business operation. A
-finalized receipt still has an independent execution outcome.
+SCALE payload is stored before submission. An operation whose submission got
+no answer is `OutcomeUnknown` and blocks later operations for that account;
+the API sends the same signed call again until the provider answers with its
+receipt or refuses it. A running provider has a receipt for every call it
+ran: when it may hold a write it did not save, it stops, the API exits, and
+the restart resumes the last save. A refusal is therefore `Rejected`, also
+after a submission. After a restart the account's session is gone, so a call
+sent again is rejected unless the user logged in first. An operation whose
+provider instance changed after its submission stays `OutcomeUnknown`. The
+API never creates a replacement business operation. A finalized receipt still
+has an independent execution outcome.
 
 Provider events and ingestion cursors commit together. SSE resumes using adapter
 notification IDs and never marks notifications read. Read state changes only via

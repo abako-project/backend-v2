@@ -83,7 +83,18 @@ In the data directory:
 The fork and the state are saved as a pair: the fork to a new file, then
 the state naming it, then the previous fork file is removed. A stop between
 the two writes leaves the previous pair; what it leaves behind goes at the
-next save. A state whose fork file is missing is refused.
+next save. A state whose fork file is missing is refused. Receipts, nonces
+and events are read only once their pair is saved.
+
+The provider stops when the fork may hold a write it did not save: a
+command's, a registration's or a device change's submission whose error does
+not say the chain refused it, a pair that cannot be saved after the chain
+changed, or a chain thread that is gone. A stopped provider refuses reads of
+the chain and its state, and every write, as unavailable, and
+`Provider::stopped` says so; the API then exits, and the restart resumes the
+last saved pair, in which that write did not happen. So a running provider
+has a receipt for every command it ran, and a command sent again either
+gets that receipt or runs once.
 
 Session keys are in memory only. A restart ends every session, on the chain
 too.
@@ -93,14 +104,14 @@ too.
 - A fork only. Reads take the fork's state in place; a node needs paged reads
   through contract messages.
 - One process. Whoever executes a command is the only writer to the chain.
-- A submission that ends in an error that does not say whether it was
-  included, or whose pair cannot be saved, is reported as unavailable while
-  the fork in memory may hold it. The API sends the command again: it then
-  runs a second time, or the contracts refuse it and that refusal is
-  recorded for a command that took effect. Reads meanwhile see the fork in
-  memory.
-- An account transaction the chain includes and fails is not saved until
-  the next save.
+- A stop loses what was not saved: the fee of an account transaction the
+  chain included and failed, and a session the chain opened whose opening
+  ended in an error. A restart ends every session anyway.
+- An error before anything is sent, which the chain reports as unavailable,
+  also stops the provider: it cannot be told apart from one after.
+- A read of the chain that finishes before a failed save shows the write the
+  restart then drops; the API may keep what it read, such as a reserved
+  skill name.
 - The chain's time can run ahead of the wall clock after a burst of
   transactions, and receipts carry the chain's time.
 - A login with a passkey is for one passkey, the one registered last.

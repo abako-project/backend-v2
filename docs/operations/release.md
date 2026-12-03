@@ -58,6 +58,10 @@ Image=ghcr.io/<repository-owner>/digesta-api:0.2
 AutoUpdate=registry
 # Environment, secrets, volumes and networks: mirror the api service in infra/compose.yaml.
 
+[Service]
+# The API exits when its chain stops after a write it did not save; the restart resumes the last save.
+Restart=on-failure
+
 [Install]
 WantedBy=default.target
 ```

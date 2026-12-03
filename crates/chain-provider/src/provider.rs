@@ -128,6 +128,10 @@ struct Inner {
     state: RwLock<Arc<State>>,
     /// Whether the contracts are set up, so that what is committed is saved.
     ready: std::sync::atomic::AtomicBool,
+    /// Whether the fork in memory may hold a write that was not saved, and
+    /// so be ahead of the saved pair: nothing more is read or written until
+    /// a restart resumes that pair.
+    stopped: std::sync::atomic::AtomicBool,
     sessions: Mutex<BTreeMap<Account, Session>>,
     /// The latest snapshot, with the block it was read at.
     snapshot: Mutex<Option<(u32, CoreSnapshot)>>,
@@ -247,6 +251,53 @@ fn load_or_create_key(path: &Path) -> Result<Key, Error> {
     Ok(Key::from_seed(&seed)?)
 }
 
+/// Whether `error` says a write was not applied: the chain refused it, or
+/// it was never sent.
+fn definite(error: &kreivo::Error) -> bool {
+    matches!(
+        error,
+        kreivo::Error::Rejected { .. } | kreivo::Error::Invalid(_) | kreivo::Error::NotAFork
+    )
+}
+
+/// Armed from a submission until its pair is saved: dropped armed, by an
+/// error or a panic, it stops the provider.
+struct Unsaved<'a> {
+    stopped: &'a std::sync::atomic::AtomicBool,
+    armed: bool,
+}
+
+impl<'a> Unsaved<'a> {
+    fn arm(stopped: &'a std::sync::atomic::AtomicBool) -> Self {
+        Self {
+            stopped,
+            armed: true,
+        }
+    }
+
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for Unsaved<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            stop(self.stopped, "a submitted write was not saved");
+        }
+    }
+}
+
+/// Mark the provider stopped, saying why the first time.
+fn stop(stopped: &std::sync::atomic::AtomicBool, why: &'static str) {
+    if !stopped.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        tracing::error!(
+            why,
+            "the provider stopped: restart it to resume its last save"
+        );
+    }
+}
+
 /// The file of the fork of `generation`; generation 0 is `fork.snap`.
 fn fork_file(generation: u64) -> String {
     if generation == 0 {
@@ -358,6 +409,7 @@ impl Provider {
                 fork: 0,
             })),
             ready: std::sync::atomic::AtomicBool::new(resumed),
+            stopped: std::sync::atomic::AtomicBool::new(false),
             sessions: Mutex::new(BTreeMap::new()),
             snapshot: Mutex::new(None),
             onboarding,
@@ -371,7 +423,7 @@ impl Provider {
                 .map(|byte| format!("{byte:02x}"))
                 .collect(),
         }));
-        let _writer = provider.0.writer.lock().await;
+        let _writer = provider.writer().await?;
         if let Some((state, _)) = saved {
             if state.version != 1 {
                 return Err(Error::InvalidState);
@@ -521,8 +573,52 @@ impl Provider {
         }
     }
 
+    /// Whether the provider stopped because the fork may hold a write that was
+    /// not saved. Restart it to resume the last saved pair.
+    #[must_use]
+    pub fn stopped(&self) -> bool {
+        self.0.stopped.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn stop(&self, why: &'static str) {
+        stop(&self.0.stopped, why);
+    }
+
+    /// Stop unless `error` says the write was not applied, and pass it on.
+    fn unless_definite(&self, error: kreivo::Error, why: &'static str) -> kreivo::Error {
+        if !definite(&error) {
+            self.stop(why);
+        }
+        error
+    }
+
+    /// Stop if the chain thread is gone, and pass `error` on.
+    fn unless_closed(&self, error: kreivo::Error) -> kreivo::Error {
+        if matches!(error, kreivo::Error::Closed) {
+            self.stop("the chain thread stopped");
+        }
+        error
+    }
+
+    /// Refuse while stopped.
+    fn running(&self) -> Result<(), Error> {
+        if self.stopped() {
+            Err(Error::Provider(transport::Error::unavailable()))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Become the writer, while the provider runs.
+    async fn writer(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, Error> {
+        let writer = self.0.writer.lock().await;
+        self.running()?;
+        Ok(writer)
+    }
+
     /// The state as it is now.
     fn current(&self) -> Result<Arc<State>, Error> {
+        self.running()?;
         Ok(self
             .0
             .state
@@ -542,24 +638,51 @@ impl Provider {
         Ok(state)
     }
 
-    /// Make `state` the state readers see, then save it and, when the chain
-    /// changed, the fork with it. Only the writer calls this.
+    /// Save `state` and, when the chain changed, the fork with it, then make
+    /// it the state readers see. Only the writer calls this.
     ///
     /// A changed fork goes to a new file, which `state.json` then names: the
     /// state and the fork are saved as a pair, and a stop between the two
-    /// writes leaves the previous pair. Nothing is saved until the first
-    /// start is over: a provider half set up must not be resumed.
+    /// writes leaves the previous pair. A changed fork that cannot be saved
+    /// stops the provider. Nothing is saved until the first start is over: a
+    /// provider half set up must not be resumed.
     async fn commit(&self, mut state: State, chain_changed: bool) -> Result<(), Error> {
-        if chain_changed && self.0.ready.load(std::sync::atomic::Ordering::Acquire) {
-            state.fork = state.fork.checked_add(1).ok_or(Error::Limit)?;
-        }
-        let state = self.replace(state)?;
         if !self.0.ready.load(std::sync::atomic::Ordering::Acquire) {
+            self.replace(state)?;
             return Ok(());
         }
-        let saving = state.clone();
+        if chain_changed {
+            state.fork = state.fork.checked_add(1).ok_or(Error::Limit)?;
+        }
+        let state = Arc::new(state);
+        let saved = self.save(state.clone(), chain_changed).await;
+        if saved.is_err() && chain_changed {
+            self.stop("the chain changed and was not saved");
+        }
+        saved?;
+        let generation = state.fork;
+        *self
+            .0
+            .state
+            .write()
+            .map_err(|_| Error::Invariant("state lock"))? = state;
+        if chain_changed {
+            let directory = self.0.data_dir.clone();
+            let removed =
+                tokio::task::spawn_blocking(move || forget_other_forks(&directory, generation))
+                    .await;
+            if removed.is_err() {
+                tracing::warn!("old fork files were not removed");
+            }
+        }
+        Ok(())
+    }
+
+    /// Write `state` and, when the chain changed, the fork it names.
+    async fn save(&self, state: Arc<State>, chain_changed: bool) -> Result<(), Error> {
+        let generation = state.fork;
         let bytes = tokio::task::spawn_blocking(move || {
-            let bytes = serde_json::to_vec(&*saving).map_err(|_| Error::InvalidState)?;
+            let bytes = serde_json::to_vec(&*state).map_err(|_| Error::InvalidState)?;
             if bytes.len() > crate::MAX_SHELL {
                 return Err(Error::Limit);
             }
@@ -572,23 +695,13 @@ impl Provider {
             self.0
                 .chain
                 .mock()
-                .save(directory.join(fork_file(state.fork)))
+                .save(directory.join(fork_file(generation)))
                 .await?;
         }
         let path = directory.join("state.json");
         tokio::task::spawn_blocking(move || write_private(&path, &bytes))
             .await
-            .map_err(|_| Error::Invariant("the state was not saved"))??;
-        if chain_changed {
-            let generation = state.fork;
-            let removed =
-                tokio::task::spawn_blocking(move || forget_other_forks(&directory, generation))
-                    .await;
-            if removed.is_err() {
-                tracing::warn!("old fork files were not removed");
-            }
-        }
-        Ok(())
+            .map_err(|_| Error::Invariant("the state was not saved"))?
     }
 
     /// Save the fork with the current state.
@@ -623,7 +736,10 @@ impl Provider {
     /// # Errors
     /// Fails if the chain cannot be reached.
     pub async fn balance(&self, account: Account) -> Result<u128, Error> {
-        Ok(self.0.chain.mock().free_balance(account).await?)
+        self.running()?;
+        let balance = self.0.chain.mock().free_balance(account).await?;
+        self.running()?;
+        Ok(balance)
     }
 
     /// The pass account of `username`. Nothing is registered.
@@ -631,7 +747,10 @@ impl Provider {
     /// # Errors
     /// Fails if the chain cannot be reached.
     pub async fn account(&self, username: &str) -> Result<Account, Error> {
-        Ok(self.0.chain.enrollment(UserId::of(username)).await?.account)
+        self.running()?;
+        let account = self.0.chain.enrollment(UserId::of(username)).await?.account;
+        self.running()?;
+        Ok(account)
     }
 
     /// Run a write to its end even if whoever asked for it stops waiting: a
@@ -672,7 +791,7 @@ impl Provider {
     pub async fn register(&self, username: &str, device: &Key) -> Result<Account, Error> {
         let (provider, username, device) = (self.clone(), username.to_owned(), device.clone());
         self.detached(async move {
-            let _writer = provider.0.writer.lock().await;
+            let _writer = provider.writer().await?;
             provider.0.chain.mock().follow_clock(now_ms()?).await?;
             let account = provider
                 .register_account(&username, &device, ACCOUNT_FUNDS)
@@ -700,7 +819,10 @@ impl Provider {
         };
         let registered = chain
             .register_funded(self.0.onboarding.clone(), enrollment, signed, funds)
-            .await?;
+            .await
+            .map_err(|error| {
+                self.unless_definite(error, "a registration's inclusion is unknown")
+            })?;
         match registered.failure.as_deref() {
             None => {}
             Some("Pass::AccountAlreadyRegistered") => {
@@ -818,7 +940,9 @@ impl Provider {
     /// Fails if the chain cannot be reached.
     pub async fn has_device(&self, username: &str, device: Account) -> Result<bool, Error> {
         let account = self.account(username).await?;
-        Ok(self.0.chain.mock().has_device(account, device).await?)
+        let has = self.0.chain.mock().has_device(account, device).await?;
+        self.running()?;
+        Ok(has)
     }
 
     /// Open a session for `username` with their `device`, or reuse the one
@@ -835,7 +959,7 @@ impl Provider {
     ) -> Result<(Account, UnixSeconds), Error> {
         let (provider, username, device) = (self.clone(), username.to_owned(), device.clone());
         self.detached(async move {
-            let _writer = provider.0.writer.lock().await;
+            let _writer = provider.writer().await?;
             provider.0.chain.mock().follow_clock(now_ms()?).await?;
             let account = provider.account(&username).await?;
             let reusable = now_ms()? + REUSE_ABOVE_MS;
@@ -887,7 +1011,7 @@ impl Provider {
         let (provider, username) = (self.clone(), username.to_owned());
         let (old, new) = (old.clone(), new.clone());
         self.detached(async move {
-            let _writer = provider.0.writer.lock().await;
+            let _writer = provider.writer().await?;
             let chain = &provider.0.chain;
             chain.mock().follow_clock(now_ms()?).await?;
             let enrollment = chain.enrollment(UserId::of(&username)).await?;
@@ -916,7 +1040,10 @@ impl Provider {
     /// # Errors
     /// Fails if the chain cannot be reached.
     pub async fn passkey_enrollment(&self, username: &str) -> Result<kreivo::Enrollment, Error> {
-        Ok(self.0.chain.enrollment(UserId::of(username)).await?)
+        self.running()?;
+        let enrollment = self.0.chain.enrollment(UserId::of(username)).await?;
+        self.running()?;
+        Ok(enrollment)
     }
 
     /// Add `passkey` to the pass account of `enrollment`, authorized by its
@@ -933,7 +1060,7 @@ impl Provider {
     ) -> Result<Account, Error> {
         let (provider, admin) = (self.clone(), admin.clone());
         self.detached(async move {
-            let _writer = provider.0.writer.lock().await;
+            let _writer = provider.writer().await?;
             let chain = &provider.0.chain;
             chain.mock().follow_clock(now_ms()?).await?;
             let device = kreivo::passkey_device(&passkey.credential_id);
@@ -961,7 +1088,7 @@ impl Provider {
     ) -> Result<(), Error> {
         let (provider, username, admin) = (self.clone(), username.to_owned(), admin.clone());
         self.detached(async move {
-            let _writer = provider.0.writer.lock().await;
+            let _writer = provider.writer().await?;
             let chain = &provider.0.chain;
             chain.mock().follow_clock(now_ms()?).await?;
             if !provider.has_device(&username, device).await? {
@@ -990,7 +1117,9 @@ impl Provider {
             .chain
             .open_session(request, signature)
             .await
-            .map_err(refused)?;
+            .map_err(|error| {
+                refused(self.unless_definite(error, "a device change's inclusion is unknown"))
+            })?;
         if let Some(failure) = &done.failure {
             return Err(dispatch_failed(failure, what));
         }
@@ -1007,12 +1136,14 @@ impl Provider {
         username: &str,
         device: Account,
     ) -> Result<PasskeyLogin, Error> {
+        self.running()?;
         let key = Key::from_seed(&Zeroizing::new(random::<32>()?))?;
         let request = self
             .0
             .chain
             .passkey_session_request(UserId::of(username), device, key.account())
             .await?;
+        self.running()?;
         Ok(PasskeyLogin { request, key })
     }
 
@@ -1030,7 +1161,7 @@ impl Provider {
     ) -> Result<(Account, UnixSeconds), Error> {
         let provider = self.clone();
         self.detached(async move {
-            let _writer = provider.0.writer.lock().await;
+            let _writer = provider.writer().await?;
             let chain = &provider.0.chain;
             chain.mock().follow_clock(now_ms()?).await?;
             let PasskeyLogin { request, key } = login;
@@ -1186,9 +1317,14 @@ impl Provider {
     /// # Errors
     /// Fails if the chain cannot be reached.
     pub async fn tick(&self) -> Result<(), Error> {
-        let _writer = self.0.writer.lock().await;
+        let _writer = self.writer().await?;
         let now = now_ms()?;
-        self.0.chain.mock().follow_clock(now).await?;
+        self.0
+            .chain
+            .mock()
+            .follow_clock(now)
+            .await
+            .map_err(|error| self.unless_closed(error))?;
         self.end_sessions(now).await
     }
 
@@ -1198,10 +1334,14 @@ impl Provider {
     async fn run(&self, signed: SignedContractCallV1) -> Result<OperationReceipt, Error> {
         let verified = VerifiedCall::accept(signed)?;
         let chain = &self.0.chain;
-        let _writer = self.0.writer.lock().await;
+        let _writer = self.writer().await?;
         let original = self.current()?;
         let wall = now_ms()?;
-        chain.mock().follow_clock(wall).await?;
+        chain
+            .mock()
+            .follow_clock(wall)
+            .await
+            .map_err(|error| self.unless_closed(error))?;
         // The block that includes the call lands one relay block after the
         // head: that is the contract's time, and the receipt's.
         let block_ms = self.chain_ms().await? + RELAY_BLOCK_MS;
@@ -1265,13 +1405,15 @@ impl Provider {
         let operation = pending.call().operation_id;
         let attempt = pending.clone();
         let mut receipt = state.shell.complete(pending, transition)?;
+        // From the submission until the pair is saved, an error stops the
+        // provider unless the chain says the call was not included.
+        let mut unsaved = None;
         if submitted {
             let authority = Authority::Session {
                 account: origin,
                 key,
             };
-            // An error here leaves it unknown whether the call was included:
-            // nothing is recorded and the caller asks again.
+            unsaved = Some(Unsaved::arm(&self.0.stopped));
             // The call may lock a tenth more deposit than its dry-run did,
             // and one storage entry more: it lands a block later.
             let deposit = run
@@ -1286,7 +1428,18 @@ impl Provider {
                     run.gas_required.with_margin(),
                     deposit,
                 )
-                .await?;
+                .await;
+            let included = match included {
+                Ok(included) => included,
+                Err(error) => {
+                    if let Some(guard) = unsaved.take() {
+                        guard.disarm();
+                    }
+                    return Err(self
+                        .unless_definite(error, "a call's inclusion is unknown")
+                        .into());
+                }
+            };
             if let Some(failure) = &included.failure {
                 // Included and failed, its fee paid: that is its outcome.
                 tracing::error!(failure, %operation,
@@ -1299,6 +1452,9 @@ impl Provider {
             }
         }
         self.commit(state, submitted).await?;
+        if let Some(saved) = unsaved {
+            saved.disarm();
+        }
         Ok(receipt)
     }
 
@@ -1309,14 +1465,19 @@ impl Provider {
         F: FnOnce(&mut kreivo::Reader<'_>, &State) -> Result<T, Error> + Send + 'static,
     {
         let state = self.current().map_err(transport)?;
-        self.0
+        let value = self
+            .0
             .chain
             .mock()
             .read(move |reader| read(reader, &state))
             .await
             .map_err(Error::from)
             .and_then(|result| result)
-            .map_err(transport)
+            .map_err(transport)?;
+        // A read queued behind a write that then stopped the provider may
+        // hold that write's effects.
+        self.running().map_err(transport)?;
+        Ok(value)
     }
 
     /// The router of the provider's and the wallet's private interfaces, for
@@ -1401,6 +1562,7 @@ impl ProviderApi for Provider {
     }
 
     async fn snapshot(&self) -> transport::Result<CoreSnapshot> {
+        self.running().map_err(transport)?;
         let head = self
             .0
             .chain
@@ -1544,6 +1706,41 @@ mod tests {
             assert_eq!(bundle["source"]["hash"], format!("0x{hash}"), "{name}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn only_a_refusal_or_a_call_never_sent_is_definite() {
+        let rejected = kreivo::Error::Rejected {
+            reason: String::new(),
+            validity: None,
+        };
+        assert!(definite(&rejected));
+        assert!(definite(&kreivo::Error::Invalid(String::new())));
+        assert!(definite(&kreivo::Error::NotAFork));
+        for unknown in [
+            kreivo::Error::Unavailable(String::new()),
+            kreivo::Error::Closed,
+            kreivo::Error::Timeout,
+            kreivo::Error::Decode(String::new()),
+        ] {
+            assert!(!definite(&unknown), "{unknown}");
+        }
+    }
+
+    #[test]
+    fn an_armed_write_stops_the_provider_unless_disarmed() {
+        let stopped = std::sync::atomic::AtomicBool::new(false);
+        Unsaved::arm(&stopped).disarm();
+        assert!(!stopped.load(std::sync::atomic::Ordering::Acquire));
+        drop(Unsaved::arm(&stopped));
+        assert!(stopped.load(std::sync::atomic::Ordering::Acquire));
+        let panicked = std::sync::atomic::AtomicBool::new(false);
+        let result = std::panic::catch_unwind(|| {
+            let _armed = Unsaved::arm(&panicked);
+            panic!("after a submission");
+        });
+        assert!(result.is_err());
+        assert!(panicked.load(std::sync::atomic::Ordering::Acquire));
     }
 
     #[test]

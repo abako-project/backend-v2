@@ -63,6 +63,9 @@ async fn main() -> Result<(), Error> {
             }
         }
     });
+    let watching = app.chain.clone();
+    let watcher = stopping.clone();
+    tasks.spawn(async move { watching.watch(Duration::from_secs(1), watcher).await });
     let mut server_stop = stopping;
     tasks.spawn(async move {
         axum::serve(listener, http::router(app))

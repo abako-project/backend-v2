@@ -295,7 +295,7 @@ async fn a_snapshot_of_another_chain_is_refused() -> Outcome {
 
 #[tokio::test]
 #[ignore = "needs KREIVO_FORK_SNAPSHOT"]
-async fn a_stop_between_saving_the_fork_and_its_state_leaves_the_previous_pair() -> Outcome {
+async fn an_unsaved_command_stops_the_provider_and_its_previous_pair_resumes() -> Outcome {
     let directory = data_dir("pair")?;
     let first = provider(directory.clone()).await?;
     let device = key(7)?;
@@ -319,8 +319,8 @@ async fn a_stop_between_saving_the_fork_and_its_state_leaves_the_previous_pair()
     };
 
     // The state cannot be written: the command's fork is saved to a new
-    // file, its state is not. In this process the command is done, and the
-    // same call is answered with its receipt.
+    // file, its state is not. The provider stops: the fork in memory holds
+    // a command that is not saved, and nothing more is read or written.
     let blocked = directory.join("state.partial");
     std::fs::create_dir(&blocked)?;
     assert!(command(&first, alice, 1, request.clone()).await.is_err());
@@ -329,8 +329,13 @@ async fn a_stop_between_saving_the_fork_and_its_state_leaves_the_previous_pair()
         2,
         "the new fork file was not written"
     );
+    assert!(first.stopped());
     let operation = OperationId::from_bytes([1; 16]);
-    assert!(first.receipt(operation).await?.is_some());
+    assert!(first.receipt(operation).await.is_err());
+    assert!(first.snapshot().await.is_err());
+    assert!(first.account("alice").await.is_err());
+    assert!(command(&first, alice, 1, request.clone()).await.is_err());
+    assert!(first.tick().await.is_err());
     drop(first);
     std::fs::remove_dir(&blocked)?;
 

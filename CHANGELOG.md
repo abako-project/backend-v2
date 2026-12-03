@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A write that may have reached the fork without being saved stops the chain
+  provider, and the API exits so that its restart resumes the last save.
+  The local Compose file and the Quadlet example restart the API.
+- An operation sent without an answer stays `OutcomeUnknown` while the API
+  sends the same call again, until its receipt or a refusal; a refusal is
+  `Rejected` also after a submission. Operations are no longer parked with
+  `reconciliation_pending`, and those an earlier version parked are sent
+  again after the upgrade. A call sent again after a restart is rejected
+  unless the user logged in again first, since a restart ends every session.
 - The chain provider saves the fork and its state as a pair: a stop between
   the two writes no longer leaves a command in the fork without its receipt.
   Forks are saved as `fork-<n>.snap`, named by `state.json`; a data

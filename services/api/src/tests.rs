@@ -70,6 +70,8 @@ struct FakeAccounts {
     devices: BTreeMap<String, (AccountId32, AccountId32)>,
     /// Until when each account's session lasts.
     sessions: BTreeMap<AccountId32, u64>,
+    /// Whether a write reached the chain and was not saved.
+    stopped: bool,
 }
 type ChainResult<T> = Result<T, chain_provider::Error>;
 impl FakeChain {
@@ -78,6 +80,13 @@ impl FakeChain {
     }
     pub(crate) fn no_passkeys() -> chain_provider::Error {
         chain_provider::Error::Provider(chain_provider::transport::Error::unavailable())
+    }
+    pub(crate) fn stopped(&self) -> bool {
+        self.accounts().is_ok_and(|accounts| accounts.stopped)
+    }
+    pub(crate) fn stop(&self) -> ChainResult<()> {
+        self.accounts()?.stopped = true;
+        Ok(())
     }
     fn accounts(&self) -> ChainResult<std::sync::MutexGuard<'_, FakeAccounts>> {
         self.accounts
@@ -411,14 +420,26 @@ async fn submit(
     let mut fake = fake.lock().await;
     let call = signed.call;
     fake.submissions += 1;
-    if let Some(status) = fake.rejection_status {
-        return Ok(status.into_response());
-    }
     if fake.fail_before_execution {
         return Ok(StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
+    // As the provider: a known call is replayed before any refusal.
     if let Some(receipt) = fake.receipts.get(&call.operation_id) {
         return Ok(Json(receipt).into_response());
+    }
+    if let Some(status) = fake.rejection_status {
+        return Ok((
+            status,
+            Json(serde_json::json!({"code": "refused", "message": "refused"})),
+        )
+            .into_response());
+    }
+    if call.expires_at.get() <= u64::try_from(now()?).map_err(|_| Error::Internal)? {
+        return Ok((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({"code": "expired_call", "message": "expired call"})),
+        )
+            .into_response());
     }
     assert_eq!(call.nonce, *fake.nonces.get(&call.origin).unwrap_or(&0));
     fake.nonces.insert(call.origin, call.nonce + 1);
@@ -1082,7 +1103,8 @@ async fn queue_is_owned_ordered_leased_and_recovers_lost_reply() -> TestResult {
 }
 
 #[tokio::test]
-async fn exhausted_submissions_and_provider_reset_remain_unknown() -> TestResult {
+async fn unanswered_submissions_are_sent_again_and_a_provider_reset_leaves_them_unknown()
+-> TestResult {
     let fake = fake()?;
     fake.lock().await.fail_before_execution = true;
     let internal = Server::start(internal(fake.clone())).await?;
@@ -1093,7 +1115,9 @@ async fn exhausted_submissions_and_provider_reset_remain_unknown() -> TestResult
     let unresolved = drive(&app, &alice, first.operation_id).await?;
     assert_eq!(unresolved.status, ProviderOperationStatus::OutcomeUnknown);
     assert!(unresolved.receipt.is_none());
-    assert_eq!(fake.lock().await.submissions, 5);
+    // Without a receipt the call did not run: it is sent on every attempt.
+    let sent = fake.lock().await.submissions;
+    assert!(sent > 5, "{sent}");
     let before = sqlx::query("SELECT signable_payload, signed_json, provider_instance_id FROM operations WHERE operation_id = $1")
         .bind(first.operation_id.to_string()).fetch_one(&app.db).await?;
     let original_bytes: Vec<u8> = before.try_get("signable_payload")?;
@@ -1105,7 +1129,7 @@ async fn exhausted_submissions_and_provider_reset_remain_unknown() -> TestResult
         unresolved.error_code.as_deref(),
         Some("provider_instance_changed")
     );
-    assert_eq!(fake.lock().await.submissions, 5);
+    assert_eq!(fake.lock().await.submissions, sent);
     assert_eq!(
         operations::read(&app, &alice, queued.operation_id)
             .await?
@@ -1123,6 +1147,79 @@ async fn exhausted_submissions_and_provider_reset_remain_unknown() -> TestResult
         after.try_get::<String, _>("provider_instance_id")?,
         info().provider_instance_id.to_string()
     );
+    internal.finish().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unanswered_submission_ends_in_its_receipt_or_a_refusal() -> TestResult {
+    let fake = fake()?;
+    fake.lock().await.fail_before_execution = true;
+    let internal = Server::start(internal(fake.clone())).await?;
+    let app = app(&internal).await?;
+    let (alice, _) = register(&app, "alice").await?;
+    let ran = operations::enqueue(&app, &alice, create(), None).await?;
+    let refused = operations::enqueue(&app, &alice, create(), None).await?;
+    assert_eq!(
+        drive(&app, &alice, ran.operation_id).await?.status,
+        ProviderOperationStatus::OutcomeUnknown
+    );
+    // The chain answers again: the call runs once.
+    fake.lock().await.fail_before_execution = false;
+    let view = drive(&app, &alice, ran.operation_id).await?;
+    assert_eq!(view.status, ProviderOperationStatus::Finalized);
+    assert_eq!(view.receipt.ok_or("missing receipt")?.nonce, 0);
+    // A refusal after a submission that went unanswered is a rejection: the
+    // provider answers a call it ran with its receipt, before any refusal.
+    fake.lock().await.fail_before_execution = true;
+    let sent = fake.lock().await.submissions;
+    assert_eq!(
+        drive(&app, &alice, refused.operation_id).await?.status,
+        ProviderOperationStatus::OutcomeUnknown
+    );
+    assert!(fake.lock().await.submissions > sent, "not submitted");
+    {
+        let mut fake = fake.lock().await;
+        fake.fail_before_execution = false;
+        fake.rejection_status = Some(StatusCode::CONFLICT);
+    }
+    let view = drive(&app, &alice, refused.operation_id).await?;
+    assert_eq!(view.status, ProviderOperationStatus::Rejected);
+    assert_eq!(view.error_code.as_deref(), Some("provider_rejected"));
+    internal.finish().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stopped_chain_ends_the_watch_with_an_error() -> TestResult {
+    let internal = Server::start(internal(fake()?)).await?;
+    let app = app(&internal).await?;
+    let (stop, stopping) = watch::channel(false);
+    let every = Duration::from_millis(10);
+    let watching = tokio::spawn({
+        let chain = app.chain.clone();
+        let stopping = stopping.clone();
+        async move { chain.watch(every, stopping).await }
+    });
+    tokio::time::sleep(every * 5).await;
+    assert!(!watching.is_finished());
+    internal.chain.stop()?;
+    let ended = tokio::time::timeout(Duration::from_secs(5), watching).await??;
+    assert!(matches!(ended, Err(Error::Dependency)));
+    // Without a stop, the process's own stop ends the watch.
+    let quiet = Server::start(self::internal(fake()?)).await?;
+    let app = self::app(&quiet).await?;
+    let watching = tokio::spawn({
+        let chain = app.chain.clone();
+        async move { chain.watch(every, stopping).await }
+    });
+    stop.send(true)?;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), watching)
+            .await??
+            .is_ok()
+    );
+    quiet.finish().await?;
     internal.finish().await?;
     Ok(())
 }
