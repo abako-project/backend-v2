@@ -892,8 +892,6 @@ impl UnsignedContractCallV1 {
 
 dto!(/// Public, read-only custody metadata; the system wallet has no principal.
     WalletView { wallet_id: WalletId, principal_id: Option<PrincipalId>, account_id: AccountId32, lifecycle: WalletLifecycle });
-dto!(/// Human-wallet provisioning; system provisioning is not caller-selectable.
-    ProvisionWalletRequest { principal_id: PrincipalId });
 dto!(/// Internal immutable signing request, authenticated by service credential.
     CreateSigningJobRequest { operation_id: OperationId, wallet_id: WalletId, payload_version: u16, signable_payload: Vec<u8>, payload_hash: PayloadHash, expires_at: UnixSeconds });
 dto!(/// Durable signing result. Signature exists only when status is Signed.

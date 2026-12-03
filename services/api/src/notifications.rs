@@ -21,7 +21,7 @@ use tokio::{
 use tokio_stream::{Stream, wrappers::ReceiverStream};
 
 pub(crate) async fn ingest(app: &App) -> Result<(), Error> {
-    let info: ProviderInfo = app.get(&app.config.provider_url, "/internal/info").await?;
+    let info: ProviderInfo = app.get("/internal/info").await?;
     let stored = sqlx::query("SELECT cursor FROM event_cursors WHERE provider_instance_id = $1")
         .bind(info.provider_instance_id.to_string())
         .fetch_optional(&app.db)
@@ -31,10 +31,7 @@ pub(crate) async fn ingest(app: &App) -> Result<(), Error> {
         .transpose()?
         .unwrap_or(0);
     let page: ProviderEvents = app
-        .get(
-            &app.config.provider_url,
-            &format!("/internal/events?after={after}&limit=100"),
-        )
+        .get(&format!("/internal/events?after={after}&limit=100"))
         .await?;
     if page.provider_instance_id != info.provider_instance_id {
         return Err(Error::Dependency);

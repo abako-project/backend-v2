@@ -27,8 +27,7 @@ Implemented behavior is not a claim of deployment or production readiness.
 
 Compose, the preview's files and continuous integration run the API on a fork only:
 nothing is submitted to live Kreivo, accounts get their balance directly, and
-CI runs it on a pinned snapshot of Kreivo. Without `KREIVO_URL` the API
-expects the removed wallet and provider services, which nothing here runs. [Running on Kreivo](https://github.com/digesta-project/digesta-backend-v2/issues/46)
+CI runs it on a pinned snapshot of Kreivo. [Running on Kreivo](https://github.com/digesta-project/digesta-backend-v2/issues/46)
 tracks the rest. Both application contracts use ordinary ink storage; no custom
 paging helper or onchain URL parser is used. Metadata and task ownership are
 described in [architecture](architecture.md).

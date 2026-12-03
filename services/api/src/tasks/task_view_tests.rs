@@ -422,7 +422,7 @@ async fn api_frozen_views_use_the_accepted_snapshot_and_keep_private_access_cont
     assert_eq!(crate::disputes::public_read(&c.app, id).await?, before);
     let mut config = test_config(c.app.config.database_url.clone(), &c.internal)?;
     config.dispute_channel_allow_participants = true;
-    let app = Arc::new(App::new(config).await?);
+    let app = Arc::new(replica(&c.app, config));
     let server = Server::start(http::router(app)).await?;
     let path = format!("/api/disputes/{id}");
     assert_eq!(

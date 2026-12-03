@@ -1,5 +1,6 @@
+use crate::chain::Chain;
 use crate::state::{App, Config, Error, hash, now, parse, random, token};
-use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
+use argon2::Argon2;
 use axum::{
     Json,
     http::{HeaderMap, HeaderValue, StatusCode, header},
@@ -7,16 +8,13 @@ use axum::{
 };
 use chain_provider::Key;
 use protocol::{
-    AccountId32, ChangePasswordRequest, LoginRequest, PrincipalId, ProvisionWalletRequest,
-    RegisterRequest, SessionView, WalletId, WalletLifecycle, WalletView,
+    AccountId32, ChangePasswordRequest, LoginRequest, PrincipalId, RegisterRequest, SessionView,
+    WalletId, WalletLifecycle, WalletView,
 };
 use sqlx::{Row, postgres::PgRow};
-use std::sync::Arc;
 use zeroize::Zeroizing;
 
 pub(crate) mod passkeys;
-
-const SESSION_SECONDS: i64 = 86_400;
 
 #[derive(Clone)]
 pub(crate) struct Session {
@@ -41,8 +39,8 @@ fn password(value: &str) -> Result<(), Error> {
     }
     Ok(())
 }
-/// What `password_hash` holds when a password is the device of a pass
-/// account: the salt of the derivation and the device's public key, in hex.
+/// What `password_hash` holds: a password is the device of a pass account,
+/// and this is the salt of the derivation and the device's public key, in hex.
 /// It holds no hash of the password and no seed.
 pub(crate) const DEVICE_PREFIX: &str = "$pass-device$v=1$";
 /// The device key of `password`: an sr25519 seed from Argon2id, keyed with
@@ -63,13 +61,8 @@ fn derive_device(secret: &[u8], password: &[u8], salt: &[u8; 16]) -> Result<Key,
     .map_err(|_| Error::Internal)?;
     Key::from_seed(&seed).map_err(|_| Error::Internal)
 }
-fn derivation_secret(config: &Config) -> Result<Zeroizing<String>, Error> {
-    Ok(config
-        .chain
-        .as_ref()
-        .ok_or(Error::Internal)?
-        .derivation_secret
-        .clone())
+fn derivation_secret(config: &Config) -> Zeroizing<String> {
+    config.chain.derivation_secret.clone()
 }
 /// What is stored for the device `device` derived with `salt`.
 fn device_record(salt: [u8; 16], device: &Key) -> String {
@@ -97,7 +90,7 @@ pub(crate) async fn bootstrap_device(
     config: &Config,
 ) -> Result<(Option<Key>, bool), Error> {
     let name = username(&config.admin_username).map_err(|_| Error::Config)?;
-    let secret = derivation_secret(config)?;
+    let secret = derivation_secret(config);
     let password = config.admin_password.clone();
     let existing =
         sqlx::query("SELECT password_hash, is_admin FROM principals WHERE username = $1")
@@ -105,7 +98,7 @@ pub(crate) async fn bootstrap_device(
             .fetch_optional(db)
             .await?;
     if let Some(row) = existing {
-        // A record from the service mode is not a device: refuse to start.
+        // A record that is not a device's: refuse to start.
         let stored: String = row.try_get("password_hash")?;
         let (salt, public) = parse_device(&stored).ok_or(Error::Config)?;
         if !row.try_get::<bool, _>("is_admin")? {
@@ -138,7 +131,7 @@ pub(crate) async fn new_device(
     secret: Zeroizing<String>,
 ) -> Result<(String, Key), Error> {
     password(&secret)?;
-    let key = derivation_secret(&app.config)?;
+    let key = derivation_secret(&app.config);
     let permit = app
         .password_slots
         .clone()
@@ -154,7 +147,7 @@ pub(crate) async fn new_device(
 }
 /// The device of `secret` with the salt `salt`, whatever `encoded` names.
 async fn device_with(app: &App, secret: Zeroizing<String>, salt: [u8; 16]) -> Result<Key, Error> {
-    let key = derivation_secret(&app.config)?;
+    let key = derivation_secret(&app.config);
     let permit = app
         .password_slots
         .clone()
@@ -201,10 +194,10 @@ pub(crate) fn chain_error(error: chain_provider::Error) -> Error {
     }
 }
 /// Make `name` a pass account with `device` if it is not one yet, and open
-/// its session. Stands where the wallet's provisioning stands otherwise.
+/// its session.
 async fn ensure_account(
     app: &App,
-    chain: &chain_provider::Provider,
+    chain: &Chain,
     id: PrincipalId,
     name: &str,
     device: &Key,
@@ -248,84 +241,6 @@ async fn ensure_account(
     Ok(wallet)
 }
 
-pub(crate) async fn hash_password(app: &App, secret: Zeroizing<String>) -> Result<String, Error> {
-    if app.chain.is_some() {
-        return Ok(new_device(app, secret).await?.0);
-    }
-    password(&secret)?;
-    let permit = app
-        .password_slots
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| Error::Capacity)?;
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        let salt = SaltString::encode_b64(&random::<16>()?).map_err(|_| Error::Internal)?;
-        Argon2::default()
-            .hash_password(secret.as_bytes(), &salt)
-            .map(|hash| hash.to_string())
-            .map_err(|_| Error::Internal)
-    })
-    .await?
-}
-async fn verify_password(
-    app: &App,
-    secret: Zeroizing<String>,
-    encoded: String,
-) -> Result<bool, Error> {
-    if encoded.starts_with(DEVICE_PREFIX) {
-        return Ok(unlock_device(app, secret, &encoded).await?.is_some());
-    }
-    if secret.len() > 1024 {
-        return Ok(false);
-    }
-    let permit = app
-        .password_slots
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| Error::Capacity)?;
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        let parsed = PasswordHash::new(&encoded).map_err(|_| Error::Internal)?;
-        Ok(Argon2::default()
-            .verify_password(secret.as_bytes(), &parsed)
-            .is_ok())
-    })
-    .await?
-}
-
-pub(crate) async fn bootstrap(app: &Arc<App>) -> Result<(), Error> {
-    let name = username(&app.config.admin_username).map_err(|_| Error::Config)?;
-    let existing = sqlx::query("SELECT is_admin FROM principals WHERE username = $1")
-        .bind(&name)
-        .fetch_optional(&app.db)
-        .await?;
-    if let Some(row) = existing {
-        if !row.try_get::<bool, _>("is_admin")? {
-            return Err(Error::Config);
-        }
-        return Ok(());
-    }
-    let encoded = hash_password(app, app.config.admin_password.clone()).await?;
-    let id = PrincipalId::from_bytes(random()?);
-    sqlx::query("INSERT INTO principals(principal_id, username, password_hash, display_name, is_admin, created_at) VALUES ($1, $2, $3, 'Administrator', TRUE, $4) ON CONFLICT(username) DO NOTHING")
-        .bind(id.to_string()).bind(&name).bind(encoded).bind(now()?).execute(&app.db).await?;
-    let row = sqlx::query("SELECT is_admin FROM principals WHERE username = $1")
-        .bind(&name)
-        .fetch_one(&app.db)
-        .await?;
-    if !row.try_get::<bool, _>("is_admin")? {
-        return Err(Error::Config);
-    }
-    app.audit(
-        Some(&id.to_string()),
-        None,
-        "administrator_bootstrapped",
-        "ok",
-    )
-    .await
-}
-
 pub(crate) async fn register(app: &App, request: RegisterRequest) -> Result<Response, Error> {
     let RegisterRequest {
         username: name,
@@ -339,39 +254,24 @@ pub(crate) async fn register(app: &App, request: RegisterRequest) -> Result<Resp
     if display_name.trim().is_empty() || display_name.len() > 128 {
         return Err(Error::Invalid);
     }
-    let secret = Zeroizing::new(secret);
-    let (encoded, device) = if app.chain.is_some() {
-        let (encoded, device) = new_device(app, secret).await?;
-        (encoded, Some(device))
-    } else {
-        (hash_password(app, secret).await?, None)
-    };
+    let (encoded, device) = new_device(app, Zeroizing::new(secret)).await?;
     let id = PrincipalId::from_bytes(random()?);
     let result = sqlx::query("INSERT INTO principals(principal_id, username, password_hash, display_name, is_admin, created_at) VALUES ($1, $2, $3, $4, FALSE, $5) ON CONFLICT(username) DO NOTHING")
         .bind(id.to_string()).bind(&name).bind(encoded).bind(display_name).bind(now()?).execute(&app.db).await?;
     if result.rows_affected() == 0 {
         return Err(Error::Conflict("username_taken"));
     }
-    if let (Some(chain), Some(device)) = (&app.chain, &device) {
-        let wallet = match ensure_account(app, chain, id, &name, device).await {
-            // The username is someone else's pass account: it is not ours to keep.
-            Err(Error::Conflict(code)) => {
-                sqlx::query(
-                    "DELETE FROM principals WHERE principal_id = $1 AND account_id IS NULL",
-                )
+    let wallet = match ensure_account(app, &app.chain, id, &name, &device).await {
+        // The username is someone else's pass account: it is not ours to keep.
+        Err(Error::Conflict(code)) => {
+            sqlx::query("DELETE FROM principals WHERE principal_id = $1 AND account_id IS NULL")
                 .bind(id.to_string())
                 .execute(&app.db)
                 .await?;
-                return Err(Error::Conflict(code));
-            }
-            other => other?,
-        };
-        app.audit(Some(&id.to_string()), None, "principal_registered", "ok")
-            .await?;
-        return create_session(app, id, wallet, StatusCode::CREATED).await;
-    }
-    // Persist the principal first. Login retries idempotent provisioning after a lost custody reply.
-    let wallet = ensure_wallet(app, id).await?;
+            return Err(Error::Conflict(code));
+        }
+        other => other?,
+    };
     app.audit(Some(&id.to_string()), None, "principal_registered", "ok")
         .await?;
     create_session(app, id, wallet, StatusCode::CREATED).await
@@ -383,33 +283,7 @@ pub(crate) async fn login(app: &App, request: LoginRequest) -> Result<Response, 
         password: secret,
     } = request;
     let name = username(&name).map_err(|_| Error::Unauthorized)?;
-    if let Some(chain) = &app.chain {
-        return device_login(app, chain, &name, Zeroizing::new(secret)).await;
-    }
-    let row = sqlx::query("SELECT principal_id, password_hash FROM principals WHERE username = $1")
-        .bind(&name)
-        .fetch_optional(&app.db)
-        .await?;
-    let encoded = if let Some(row) = &row {
-        row.try_get("password_hash")?
-    } else {
-        // Equal-cost verification avoids a cheap username-existence timing oracle.
-        let row = sqlx::query("SELECT password_hash FROM principals WHERE is_admin = TRUE LIMIT 1")
-            .fetch_one(&app.db)
-            .await?;
-        row.try_get("password_hash")?
-    };
-    let valid = verify_password(app, Zeroizing::new(secret), encoded).await?;
-    let Some(row) = row.filter(|_| valid) else {
-        app.audit(None, None, "login_denied", "invalid_credentials")
-            .await?;
-        return Err(Error::Unauthorized);
-    };
-    let id: PrincipalId = parse(row.try_get("principal_id")?)?;
-    let wallet = ensure_wallet(app, id).await?;
-    app.audit(Some(&id.to_string()), None, "login", "ok")
-        .await?;
-    create_session(app, id, wallet, StatusCode::OK).await
+    device_login(app, &app.chain, &name, Zeroizing::new(secret)).await
 }
 
 /// Settle a password change whose answer was lost, and return the record
@@ -418,7 +292,7 @@ pub(crate) async fn login(app: &App, request: LoginRequest) -> Result<Response, 
 /// lock this waits for, so the chain is never asked too early.
 pub(crate) async fn settle(
     app: &App,
-    chain: &chain_provider::Provider,
+    chain: &Chain,
     id: &str,
     name: &str,
     current: String,
@@ -468,11 +342,11 @@ pub(crate) async fn settle(
     Ok(next)
 }
 
-/// Login when a password is the device of a pass account: the device the
+/// Login with a password: the device the
 /// password gives opens the session, and the chain has the last word.
 async fn device_login(
     app: &App,
-    chain: &chain_provider::Provider,
+    chain: &Chain,
     name: &str,
     secret: Zeroizing<String>,
 ) -> Result<Response, Error> {
@@ -514,26 +388,6 @@ async fn device_login(
     create_session_for(app, id, wallet, StatusCode::OK, Some(&stored)).await
 }
 
-async fn ensure_wallet(app: &App, id: PrincipalId) -> Result<WalletView, Error> {
-    let wallet: WalletView = app
-        .post(
-            &app.config.custody_url,
-            "/internal/wallets",
-            &ProvisionWalletRequest { principal_id: id },
-        )
-        .await?;
-    if wallet.principal_id != Some(id) || wallet.lifecycle != WalletLifecycle::Active {
-        return Err(Error::Dependency);
-    }
-    let affected = sqlx::query("UPDATE principals SET wallet_id = $1, account_id = $2 WHERE principal_id = $3 AND (wallet_id IS NULL OR (wallet_id = $4 AND account_id = $5))")
-        .bind(wallet.wallet_id.to_string()).bind(wallet.account_id.to_string()).bind(id.to_string())
-        .bind(wallet.wallet_id.to_string()).bind(wallet.account_id.to_string()).execute(&app.db).await?;
-    if affected.rows_affected() != 1 {
-        return Err(Error::Dependency);
-    }
-    Ok(wallet)
-}
-
 fn view(row: &PgRow) -> Result<SessionView, Error> {
     Ok(SessionView {
         principal_id: parse(row.try_get("principal_id")?)?,
@@ -572,18 +426,14 @@ async fn create_session_for(
     let csrf_token = token()?;
     let time = now()?;
     // A session lasts as long as the chain lets its key sign.
-    let lifetime = match &app.chain {
-        Some(chain) => {
-            let until = chain
-                .session_until(wallet.account_id)
-                .ok_or(Error::Unauthorized)?;
-            i64::try_from(until.get())
-                .map_err(|_| Error::Internal)?
-                .saturating_sub(time)
-                .max(0)
-        }
-        None => SESSION_SECONDS,
-    };
+    let until = app
+        .chain
+        .session_until(wallet.account_id)
+        .ok_or(Error::Unauthorized)?;
+    let lifetime = i64::try_from(until.get())
+        .map_err(|_| Error::Internal)?
+        .saturating_sub(time)
+        .max(0);
     let mut transaction = app.db.begin().await?;
     let standing: String = sqlx::query_scalar(
         "SELECT password_hash FROM principals WHERE principal_id = $1 FOR UPDATE",
@@ -677,7 +527,7 @@ pub(crate) async fn logout(app: &App, session: &Session) -> Result<Response, Err
 #[allow(clippy::too_many_arguments)]
 async fn replace_device(
     db: &sqlx::PgPool,
-    chain: &chain_provider::Provider,
+    chain: &Chain,
     id: &str,
     name: &str,
     stored: &str,
@@ -723,7 +573,7 @@ async fn replace_device(
 /// first, so that a lost answer cannot leave the account without its record.
 async fn change_device(
     app: &App,
-    chain: &chain_provider::Provider,
+    chain: &Chain,
     session: &Session,
     current_password: String,
     new_password: String,
@@ -781,42 +631,5 @@ pub(crate) async fn change_password(
         current_password,
         new_password,
     } = request;
-    if let Some(chain) = &app.chain {
-        return change_device(app, chain, session, current_password, new_password).await;
-    }
-    let row = sqlx::query("SELECT password_hash FROM principals WHERE principal_id = $1")
-        .bind(session.view.principal_id.to_string())
-        .fetch_one(&app.db)
-        .await?;
-    let old: String = row.try_get("password_hash")?;
-    if !verify_password(app, Zeroizing::new(current_password), old.clone()).await? {
-        return Err(Error::Unauthorized);
-    }
-    let replacement = hash_password(app, Zeroizing::new(new_password)).await?;
-    let mut transaction = app.db.begin().await?;
-    let result = sqlx::query(
-        "UPDATE principals SET password_hash = $1 WHERE principal_id = $2 AND password_hash = $3",
-    )
-    .bind(replacement)
-    .bind(session.view.principal_id.to_string())
-    .bind(old)
-    .execute(&mut *transaction)
-    .await?;
-    if result.rows_affected() != 1 {
-        return Err(Error::Conflict("credentials_changed"));
-    }
-    sqlx::query("DELETE FROM sessions WHERE principal_id = $1 AND token_hash != $2")
-        .bind(session.view.principal_id.to_string())
-        .bind(session.token_hash.to_vec())
-        .execute(&mut *transaction)
-        .await?;
-    transaction.commit().await?;
-    app.audit(
-        Some(&session.view.principal_id.to_string()),
-        None,
-        "password_changed",
-        "ok",
-    )
-    .await?;
-    Ok(StatusCode::NO_CONTENT)
+    change_device(app, &app.chain, session, current_password, new_password).await
 }

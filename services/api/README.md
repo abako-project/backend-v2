@@ -34,11 +34,10 @@ identity storage. Render terminology as text and icons as library identifiers.
 
 ## Runtime
 
-With `KREIVO_URL` set, the API runs the contracts on a fork of Kreivo in its
-own process ([chain-provider](../../crates/chain-provider/README.md)).
-Compose, the preview and CI run it only that way. Without `KREIVO_URL` the API
-expects the removed wallet and provider services, which nothing here runs. For the fork, set these environment variables; only
-`ADAPTER_DATABASE_URL` and `KREIVO_COMMUNITY` are optional:
+The API runs the contracts on a fork of Kreivo in its own process
+([chain-provider](../../crates/chain-provider/README.md)). Set these
+environment variables; only `ADAPTER_DATABASE_URL` and `KREIVO_COMMUNITY` are
+optional:
 
 - `ADAPTER_DATABASE_URL`: PostgreSQL URL for a non-Compose deployment. If unset,
   the adapter uses `postgres://digesta:digesta-local-only@postgres:5432/digesta_adapter`,
@@ -80,8 +79,7 @@ chain verifies its answers. A session lasts 15 minutes, the longest Kreivo
 allows today, and a restart ends every session. A login opens a new session,
 unless the same device opened one with more than ten minutes left, which it
 shares: its cookie then lasts that session's remainder. The session cookie's
-lifetime is the session's, not the 24 hours `contracts/openapi.json`
-describes.
+lifetime is the session's.
 
 - The administrator's pass account is the Dao's operator. Its first device
   comes from the bootstrap password, at the first start. The administrator's
@@ -98,8 +96,8 @@ describes.
   passkey for the calls a passkey may make, speaks for the account.
 
 A fresh PostgreSQL schema is initialized before admission; compatible state reopens,
-and unmarked existing schemas are rejected without modifying their data. `/ready` checks PostgreSQL and internal
-dependencies. Argon2 work runs on blocking workers with
+and unmarked existing schemas are rejected without modifying their data. `/ready` checks PostgreSQL and the chain.
+Argon2 work runs on blocking workers with
 bounded admission. Sessions use opaque hashed tokens, HttpOnly SameSite=Lax cookies,
 and session-bound CSRF tokens. A password change replaces the account's device
 in one transaction, keeps `accountId` and revokes other sessions. Callers cannot
@@ -139,7 +137,8 @@ cargo clippy -p api --all-targets --all-features --locked -- -D warnings
 
 Adapter tests require a disposable PostgreSQL instance via
 `TEST_ADAPTER_DATABASE_URL`; see `src/tests.rs`. Most run the API against a
-fake of the provider interface. The `on_a_fork` tests need a snapshot of Kreivo
+fake of the chain: pass accounts by username, and the wallet and provider
+routes the fork answers. Passkeys need the fork. The `on_a_fork` tests need a snapshot of Kreivo
 in `KREIVO_FORK_SNAPSHOT` and are ignored without one. The integrated
 `scripts/poc-e2e.py --kreivo-snapshot` starts its own temporary PostgreSQL
 instance and the API on a fork.

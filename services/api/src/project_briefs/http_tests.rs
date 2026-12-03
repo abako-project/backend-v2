@@ -217,13 +217,23 @@ async fn project_briefs_are_private_persistent_and_do_not_change_provider_state(
         );
         assert!(provider.snapshot.balances.is_empty());
     }
-    // Restart the adapter and reapply migrations; stored rows and sessions survive.
+    // Restart the adapter: stored rows survive, and sessions end.
     let config = test_config(app.config.database_url.clone(), &internal)?;
     server.finish().await?;
     app.db.close().await;
     let restarted = Arc::new(App::new(config).await?);
     let server = Server::start(http::router(restarted.clone())).await?;
     let url = format!("{}/api/projects/{project_id}/brief", server.url);
+    assert_eq!(
+        client
+            .get(&url)
+            .header(header::COOKIE, &owner_cookie)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let (_, owner_cookie) = login(&restarted, "brief_client").await?;
     assert_eq!(
         client
             .get(&url)

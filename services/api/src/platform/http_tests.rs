@@ -8,11 +8,11 @@ async fn platform_is_public_and_works_without_database_or_provider() -> TestResu
     let dependency = Server::start(Router::new()).await?;
     let config = test_config("postgres://unused@127.0.0.1:1/unused".into(), &dependency)?;
     let db = sqlx::postgres::PgPoolOptions::new().connect_lazy(&config.database_url)?;
+    let chain = crate::chain::Chain::Fake(dependency.chain.clone());
     let app = Arc::new(App {
         config,
         db,
-        client: reqwest::Client::new(),
-        chain: None,
+        chain,
         ceremonies: std::sync::Mutex::default(),
         credentials: std::sync::Arc::default(),
         password_slots: Arc::new(Semaphore::new(1)),
@@ -78,7 +78,7 @@ async fn briefs_accept_configured_types_preserve_legacy_and_read_retired_types()
         .push(stage_project(&app, info().provider_instance_id, project).await?);
     let mut config = test_config(app.config.database_url.clone(), &dependency)?;
     config.platform.project_types = vec!["Building Design".into()];
-    let configured = Arc::new(App::new(config).await?);
+    let configured = Arc::new(replica(&app, config));
     let server = Server::start(http::router(configured.clone())).await?;
     let client = reqwest::Client::new();
     let url = format!("{}/api/projects/{id}/brief", server.url);
@@ -113,9 +113,10 @@ async fn briefs_accept_configured_types_preserve_legacy_and_read_retired_types()
         request["expectedRevision"] = saved["revision"].clone();
     }
     server.finish().await?;
-    configured.db.close().await;
     let restarted =
         Arc::new(App::new(test_config(app.config.database_url.clone(), &dependency)?).await?);
+    // A restart ends every session.
+    let (_, cookie) = login(&restarted, "platform_brief_client").await?;
     let server = Server::start(http::router(restarted.clone())).await?;
     let saved: Value = client
         .get(format!("{}/api/projects/{id}/brief", server.url))

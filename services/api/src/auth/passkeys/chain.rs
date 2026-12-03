@@ -1,21 +1,20 @@
-//! The passkey ceremonies when a passkey is a device of a pass account.
-//!
-//! The routes and their bodies are the same. What differs is whose challenge
-//! the passkey answers and who verifies the answer: the chain's and the
-//! chain. The API checks only what the chain does not, before submitting.
+//! The passkey ceremonies. A passkey is a device of a pass account: it
+//! answers the chain's challenge, and the chain verifies the answer. The API
+//! checks only what the chain does not, before submitting.
 use super::{CEREMONY_SECONDS, CeremonyOptions, LoginVerifyRequest, RegisterVerifyRequest};
 use crate::auth::{Session, chain_error, create_session, settle, unlock_device};
+use crate::chain::Chain;
 use crate::state::{App, Error, now, parse, token};
 use axum::{http::StatusCode, response::Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chain_provider::passkeys::{Asserted, Created, RelyingParty, assertion, registration};
-use chain_provider::{Enrollment, Key, PasskeyLogin, Provider, passkey_device};
+use chain_provider::{Enrollment, Key, PasskeyLogin, passkey_device};
 use protocol::{PrincipalId, WalletLifecycle, WalletView};
 use serde_json::json;
 use sqlx::Row;
 use std::env;
-use webauthn_rs::prelude::{CreationChallengeResponse, RequestChallengeResponse};
+use webauthn_rs_proto::{CreationChallengeResponse, RequestChallengeResponse};
 use zeroize::Zeroizing;
 
 /// Most ceremonies under way at once; a new one beyond it is refused.
@@ -64,16 +63,22 @@ fn relying_party() -> RelyingParty {
     }
 }
 
-/// The relying party must be the host of the page: the chain accepts a
-/// passkey only for the host of the page that created it.
+/// The origin must be exactly a page's origin, over HTTPS unless it is
+/// `localhost`, and the relying party its host: the chain accepts a passkey
+/// only for the host of the page that created it.
 pub(crate) fn check_relying_party() -> Result<(), Error> {
     let party = relying_party();
-    let host = party
-        .origins
-        .first()
-        .and_then(|origin| reqwest::Url::parse(origin).ok())
-        .and_then(|origin| origin.host_str().map(str::to_owned));
-    if host.as_deref() == Some(party.id.as_str()) {
+    let origin = party.origins.first().ok_or(Error::Config)?;
+    let parsed = reqwest::Url::parse(origin).map_err(|_| Error::Config)?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || (parsed.scheme() == "http" && parsed.host_str() != Some("localhost"))
+        || parsed.origin().ascii_serialization() != *origin
+    {
+        tracing::error!("WEBAUTHN_ORIGIN must be an HTTPS origin, or http://localhost");
+        return Err(Error::Config);
+    }
+    // A relying party is a domain, never an IP address.
+    if parsed.domain() == Some(party.id.as_str()) {
         Ok(())
     } else {
         tracing::error!("WEBAUTHN_RP_ID must be the host of WEBAUTHN_ORIGIN");
@@ -135,7 +140,7 @@ fn take(app: &App, id: &str) -> Result<Ceremony, Error> {
 /// The password's device of the session's principal, and their username.
 async fn admin_device(
     app: &App,
-    chain: &Provider,
+    chain: &Chain,
     session: &Session,
     password: String,
 ) -> Result<(Key, String, String), Error> {
@@ -170,7 +175,7 @@ async fn admin_device(
 /// is left alone, and so is a row the chain cannot be asked about.
 pub(super) async fn reconcile(
     app: &App,
-    chain: &Provider,
+    chain: &Chain,
     principal: PrincipalId,
 ) -> Result<(), Error> {
     let rows = sqlx::query(
@@ -235,7 +240,7 @@ fn registered_once(error: sqlx::Error) -> Error {
 /// it is listed but does not log in.
 async fn register(
     db: sqlx::PgPool,
-    chain: Provider,
+    chain: Chain,
     principal: PrincipalId,
     admin: Key,
     enrollment: Enrollment,
@@ -308,7 +313,7 @@ async fn credential_ids(app: &App, principal: PrincipalId) -> Result<Vec<Vec<u8>
 
 pub(super) async fn register_options(
     app: &App,
-    chain: &Provider,
+    chain: &Chain,
     session: &Session,
     password: String,
 ) -> Result<CeremonyOptions<CreationChallengeResponse>, Error> {
@@ -358,7 +363,7 @@ pub(super) async fn register_options(
 
 pub(super) async fn register_verify(
     app: &App,
-    chain: &Provider,
+    chain: &Chain,
     session: &Session,
     request: RegisterVerifyRequest,
 ) -> Result<StatusCode, Error> {
@@ -419,7 +424,7 @@ pub(super) async fn register_verify(
 
 pub(super) async fn remove(
     app: &App,
-    chain: &Provider,
+    chain: &Chain,
     session: &Session,
     credential_ref: String,
     password: String,
@@ -450,7 +455,7 @@ pub(super) async fn remove(
 
 pub(super) async fn login_options(
     app: &App,
-    chain: &Provider,
+    chain: &Chain,
     principal: PrincipalId,
     username: &str,
 ) -> Result<CeremonyOptions<RequestChallengeResponse>, Error> {
@@ -488,7 +493,7 @@ pub(super) async fn login_options(
 
 pub(super) async fn login_verify(
     app: &App,
-    chain: &Provider,
+    chain: &Chain,
     request: LoginVerifyRequest,
 ) -> Result<Response, Error> {
     let Ceremony::Login {

@@ -2,12 +2,16 @@
 
 ## Unreleased
 
+- The API requires `KREIVO_URL`. `CUSTODY_URL`, `MOCK_PROVIDER_URL` and
+  `INTERNAL_SERVICE_TOKEN_FILE` are no longer read, and a passkey is only a
+  device of a pass account. `contracts/openapi.json` describes the session
+  cookie as lasting the chain's session, at most 15 minutes. Its routes and
+  bodies do not change.
 - Removed the wallet and contract-provider services, their images
   (`digesta-wallet`, `digesta-contract-provider`), their Compose services and
   secrets, and the provider's dependency policy. Compose, the preview and CI
   run only the API on a fork of Kreivo with PostgreSQL; deployments set
-  `KREIVO_URL`. Without it the API still starts a mode that expects the
-  removed services and their token, to be removed next. Their data is not
+  `KREIVO_URL`. Their data is not
   carried over: start with fresh PostgreSQL, data directory and secrets. The contract bundles are in
   `bundles/`; `scripts/poc-e2e.py` requires `--kreivo-snapshot`.
 - Continuous integration checks licences, sources and advisories with

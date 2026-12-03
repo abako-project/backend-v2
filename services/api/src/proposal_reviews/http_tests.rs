@@ -300,6 +300,8 @@ async fn proposal_reviews_persist_versions_comments_and_permissions_without_prov
     server.finish().await?;
     app.db.close().await;
     let restarted = Arc::new(App::new(config).await?);
+    // A restart ends every session.
+    let (owner, owner_cookie) = login(&restarted, "review_client").await?;
     let server = Server::start(http::router(restarted.clone())).await?;
     let messages = format!(
         "{}/api/projects/{}/proposals/{proposal_id}/comments",
