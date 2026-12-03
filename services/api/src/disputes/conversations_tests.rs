@@ -368,7 +368,7 @@ async fn dispute_threads_are_immutable_public_or_private_and_survive_restart() -
     assert!(!history.to_string().contains("PRIVATE CLIENT REPLY"));
     let mut expanded_config = test_config(app.config.database_url.clone(), &internal)?;
     expanded_config.dispute_channel_allow_participants = true;
-    let expanded = Arc::new(App::new(expanded_config).await?);
+    let expanded = Arc::new(replica(&app, expanded_config));
     let expanded_server = Server::start(http::router(expanded.clone())).await?;
     let expanded_base = format!("{}/api/disputes/{case_id}", expanded_server.url);
     for (session, cookie, number) in [
@@ -419,7 +419,6 @@ async fn dispute_threads_are_immutable_public_or_private_and_survive_restart() -
         StatusCode::NOT_FOUND
     );
     expanded_server.finish().await?;
-    expanded.db.close().await;
     let private = client
         .get(format!("{base}/messages"))
         .header(header::COOKIE, &client_cookie)
@@ -486,6 +485,8 @@ async fn dispute_threads_are_immutable_public_or_private_and_survive_restart() -
     server.finish().await?;
     let restarted =
         Arc::new(App::new(test_config(app.config.database_url.clone(), &internal)?).await?);
+    // A restart ends every session.
+    let (_, client_cookie) = login(&restarted, "case_client").await?;
     let server = Server::start(http::router(restarted.clone())).await?;
     assert_eq!(
         client

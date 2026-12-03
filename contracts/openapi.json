@@ -54,7 +54,7 @@
           "Authentication"
         ],
         "summary": "Register a classic principal",
-        "description": "Creates the independent login identity and custodial wallet, then sets an opaque HttpOnly session cookie. Rejects privileged fields and disallowed browser Origin. Credentials never derive the wallet seed.",
+        "description": "Creates the login identity and its pass account on the chain, whose device the password derives, then sets an opaque HttpOnly session cookie. Rejects privileged fields and disallowed browser Origin. No seed is stored.",
         "security": [],
         "responses": {
           "201": {
@@ -68,7 +68,7 @@
             },
             "headers": {
               "Set-Cookie": {
-                "description": "digesta_session=<opaque>; HttpOnly; SameSite=Lax; Path=/api; Max-Age=86400. Secure is required outside local HTTP development. Cookie is not available to JavaScript.",
+                "description": "digesta_session=<opaque>; HttpOnly; SameSite=Lax; Path=/api; Max-Age=<seconds left in the account's session on the chain, at most 900>. Secure is required outside local HTTP development. Cookie is not available to JavaScript.",
                 "schema": {
                   "type": "string"
                 }
@@ -130,7 +130,7 @@
             },
             "headers": {
               "Set-Cookie": {
-                "description": "digesta_session=<opaque>; HttpOnly; SameSite=Lax; Path=/api; Max-Age=86400. Secure is required outside local HTTP development. Cookie is not available to JavaScript.",
+                "description": "digesta_session=<opaque>; HttpOnly; SameSite=Lax; Path=/api; Max-Age=<seconds left in the account's session on the chain, at most 900>. Secure is required outside local HTTP development. Cookie is not available to JavaScript.",
                 "schema": {
                   "type": "string"
                 }
@@ -2713,7 +2713,7 @@
           "Contract"
         ],
         "summary": "Read this public REST contract",
-        "description": "Served from OPENAPI_PATH (default contracts/openapi.json). Does not expose custody or provider-internal endpoints.",
+        "description": "Served from OPENAPI_PATH (default contracts/openapi.json). Does not expose the chain's internal routes.",
         "security": [],
         "responses": {
           "200": {
@@ -4452,7 +4452,7 @@
           "Marketplace"
         ],
         "summary": "Read public identities of the project client and coordinator",
-        "description": "Current project participants only, using the same visibility as the project read. Maps custody account IDs to adapter principals and existing public profile sections. Unmapped provider accounts have null displayName/profiles and false image flags. Includes optional worker contact emails only for authorized project participants; public profile endpoints still exclude them. Returns unique contractually assigned workers from approved proposals. Never includes usernames, departments or session data. No provider state changes or database migration.",
+        "description": "Current project participants only, using the same visibility as the project read. Maps account IDs to adapter principals and existing public profile sections. Unmapped provider accounts have null displayName/profiles and false image flags. Includes optional worker contact emails only for authorized project participants; public profile endpoints still exclude them. Returns unique contractually assigned workers from approved proposals. Never includes usernames, departments or session data. No provider state changes or database migration.",
         "security": [
           {
             "sessionCookie": []
@@ -5855,7 +5855,7 @@
         "type": "apiKey",
         "in": "cookie",
         "name": "digesta_session",
-        "description": "Opaque session set by registration/login. HttpOnly; SameSite=Lax; Path=/api; 24-hour lifetime. Browser fetch uses credentials: include."
+        "description": "Opaque session set by registration/login. HttpOnly; SameSite=Lax; Path=/api; lasts as long as the account's session on the chain, at most 15 minutes. Browser fetch uses credentials: include."
       },
       "csrfToken": {
         "type": "apiKey",
@@ -7810,7 +7810,7 @@
             "$ref": "#/components/schemas/Password"
           }
         },
-        "description": "Changes login credentials without changing the custodial account. Never export a private key."
+        "description": "Replaces the password's device of the pass account; the account does not change. Never export a private key."
       },
       "SessionView": {
         "type": "object",

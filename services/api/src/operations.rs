@@ -229,10 +229,8 @@ pub(crate) async fn enqueue(
     let (wallet, account) = if privileged(&command)
         || (session.view.is_admin && matches!(command, ProviderCommand::CancelWithdrawal { .. }))
     {
-        let system: WalletView = app
-            .get(&app.config.custody_url, "/internal/system-wallet")
-            .await?;
-        let info: ProviderInfo = app.get(&app.config.provider_url, "/internal/info").await?;
+        let system: WalletView = app.get("/internal/system-wallet").await?;
+        let info: ProviderInfo = app.get("/internal/info").await?;
         if system.principal_id.is_some()
             || system.lifecycle != WalletLifecycle::Active
             || system.account_id != info.root_account
@@ -596,7 +594,7 @@ async fn advance(app: &App, job: &mut Job, time: i64) -> Result<(), Error> {
             job.terminal(ProviderOperationStatus::Expired, "expired");
             return Ok(());
         }
-        let info: ProviderInfo = app.get(&app.config.provider_url, "/internal/info").await?;
+        let info: ProviderInfo = app.get("/internal/info").await?;
         if job
             .instance
             .as_ref()
@@ -635,10 +633,7 @@ async fn advance(app: &App, job: &mut Job, time: i64) -> Result<(), Error> {
             }
         }
         let nonce: AccountNonce = app
-            .get(
-                &app.config.provider_url,
-                &format!("/internal/accounts/{}/nonce", job.account),
-            )
+            .get(&format!("/internal/accounts/{}/nonce", job.account))
             .await?;
         if nonce.account != job.account {
             return Err(Error::Dependency);
@@ -676,31 +671,25 @@ async fn advance(app: &App, job: &mut Job, time: i64) -> Result<(), Error> {
             return Ok(());
         }
         let bytes = job.payload.as_ref().ok_or(Error::Internal)?;
-        let signed: SigningJobView = match app
-            .get(
-                &app.config.custody_url,
-                &format!("/internal/signing-jobs/{}", job.id),
-            )
-            .await
-        {
-            Ok(job) => job,
-            Err(Error::NotFound) => {
-                app.post(
-                    &app.config.custody_url,
-                    "/internal/signing-jobs",
-                    &CreateSigningJobRequest {
-                        operation_id: job.id,
-                        wallet_id: job.wallet,
-                        payload_version: PAYLOAD_VERSION,
-                        signable_payload: bytes.clone(),
-                        payload_hash: payload_hash(bytes),
-                        expires_at: call.expires_at,
-                    },
-                )
-                .await?
-            }
-            Err(error) => return Err(error),
-        };
+        let signed: SigningJobView =
+            match app.get(&format!("/internal/signing-jobs/{}", job.id)).await {
+                Ok(job) => job,
+                Err(Error::NotFound) => {
+                    app.post(
+                        "/internal/signing-jobs",
+                        &CreateSigningJobRequest {
+                            operation_id: job.id,
+                            wallet_id: job.wallet,
+                            payload_version: PAYLOAD_VERSION,
+                            signable_payload: bytes.clone(),
+                            payload_hash: payload_hash(bytes),
+                            expires_at: call.expires_at,
+                        },
+                    )
+                    .await?
+                }
+                Err(error) => return Err(error),
+            };
         if signed.operation_id != job.id
             || signed.wallet_id != job.wallet
             || signed.account_id != job.account
@@ -726,7 +715,7 @@ async fn advance(app: &App, job: &mut Job, time: i64) -> Result<(), Error> {
         }
         return Ok(());
     }
-    let current: ProviderInfo = app.get(&app.config.provider_url, "/internal/info").await?;
+    let current: ProviderInfo = app.get("/internal/info").await?;
     if current.provider_instance_id != call.provider_instance_id {
         job.terminal(
             if job.submitted {
@@ -741,10 +730,7 @@ async fn advance(app: &App, job: &mut Job, time: i64) -> Result<(), Error> {
     }
     if job.submitted {
         match app
-            .get::<OperationReceipt>(
-                &app.config.provider_url,
-                &format!("/internal/receipts/{}", job.id),
-            )
+            .get::<OperationReceipt>(&format!("/internal/receipts/{}", job.id))
             .await
         {
             Ok(receipt) => {
@@ -777,8 +763,7 @@ async fn advance(app: &App, job: &mut Job, time: i64) -> Result<(), Error> {
     save(app, job, false, None).await?;
     let response = app
         .send(
-            reqwest::Method::POST,
-            &app.config.provider_url,
+            axum::http::Method::POST,
             "/internal/contracts/call",
             Some(serde_json::to_vec(&signed)?),
         )

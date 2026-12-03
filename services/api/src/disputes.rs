@@ -11,11 +11,7 @@ pub(crate) async fn read(
     app: &App,
     id: EntityId,
 ) -> Result<protocol::provider_core::CoreDisputeView, Error> {
-    app.get(
-        &app.config.provider_url,
-        &format!("/internal/disputes/{id}"),
-    )
-    .await
+    app.get(&format!("/internal/disputes/{id}")).await
 }
 
 pub(crate) async fn public_read(app: &App, id: EntityId) -> Result<DisputeView, Error> {

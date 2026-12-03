@@ -53,25 +53,169 @@ mod task_support;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 const PASSWORD: &str = "adapter-test-password-123";
+const DERIVATION_SECRET: &str = "a-derivation-secret-for-tests-only-0123456789";
+
+/// The chain in tests: pass accounts kept by username, and the routes of a
+/// [`Server`], which answer while it runs.
+pub(crate) struct FakeChain {
+    routes: Router,
+    running: watch::Receiver<bool>,
+    accounts: std::sync::Mutex<FakeAccounts>,
+}
+#[derive(Default)]
+struct FakeAccounts {
+    /// Whether the chain was opened once, as a saved fork would be.
+    started: bool,
+    /// Each username's account and device.
+    devices: BTreeMap<String, (AccountId32, AccountId32)>,
+    /// Until when each account's session lasts.
+    sessions: BTreeMap<AccountId32, u64>,
+}
+type ChainResult<T> = Result<T, chain_provider::Error>;
+impl FakeChain {
+    fn refusal(code: &'static str) -> chain_provider::Error {
+        chain_provider::Error::Provider(chain_provider::transport::Error::domain(code))
+    }
+    pub(crate) fn no_passkeys() -> chain_provider::Error {
+        chain_provider::Error::Provider(chain_provider::transport::Error::unavailable())
+    }
+    fn accounts(&self) -> ChainResult<std::sync::MutexGuard<'_, FakeAccounts>> {
+        self.accounts
+            .lock()
+            .map_err(|_| chain_provider::Error::Invariant("fake chain poisoned"))
+    }
+    pub(crate) fn saved(&self) -> bool {
+        self.accounts().is_ok_and(|accounts| accounts.started)
+    }
+    /// The operator's pass account is the fake provider's root account.
+    pub(crate) fn open(
+        &self,
+        operator: &str,
+        device: Option<&chain_provider::Key>,
+    ) -> ChainResult<()> {
+        let mut accounts = self.accounts()?;
+        if !accounts.started {
+            let device = device.ok_or(chain_provider::Error::Invariant("no operator device"))?;
+            accounts
+                .devices
+                .insert(operator.to_owned(), (info().root_account, device.account()));
+            accounts.started = true;
+        }
+        Ok(())
+    }
+    pub(crate) fn register(
+        &self,
+        username: &str,
+        device: &chain_provider::Key,
+    ) -> ChainResult<AccountId32> {
+        let mut accounts = self.accounts()?;
+        if accounts.devices.contains_key(username) {
+            return Err(Self::refusal("username_taken"));
+        }
+        let account = AccountId32::from_bytes(hash(username.as_bytes()));
+        accounts
+            .devices
+            .insert(username.to_owned(), (account, device.account()));
+        Ok(account)
+    }
+    pub(crate) fn open_session(
+        &self,
+        username: &str,
+        device: &chain_provider::Key,
+    ) -> ChainResult<(AccountId32, UnixSeconds)> {
+        let mut accounts = self.accounts()?;
+        let (account, known) = *accounts
+            .devices
+            .get(username)
+            .ok_or_else(|| Self::refusal("invalid_credentials"))?;
+        if known != device.account() {
+            return Err(Self::refusal("invalid_credentials"));
+        }
+        let until = u64::try_from(now().map_err(|_| chain_provider::Error::Invariant("clock"))?)
+            .map_err(|_| chain_provider::Error::Invariant("clock"))?
+            + 900;
+        accounts.sessions.insert(account, until);
+        Ok((account, UnixSeconds::new(until)))
+    }
+    pub(crate) fn has_device(&self, username: &str, device: AccountId32) -> ChainResult<bool> {
+        Ok(self
+            .accounts()?
+            .devices
+            .get(username)
+            .is_some_and(|(_, known)| *known == device))
+    }
+    pub(crate) fn replace_device(
+        &self,
+        username: &str,
+        old: &chain_provider::Key,
+        new: &chain_provider::Key,
+    ) -> ChainResult<()> {
+        let mut accounts = self.accounts()?;
+        let entry = accounts
+            .devices
+            .get_mut(username)
+            .filter(|(_, known)| *known == old.account())
+            .ok_or_else(|| Self::refusal("invalid_credentials"))?;
+        entry.1 = new.account();
+        Ok(())
+    }
+    pub(crate) fn session_until(&self, account: AccountId32) -> Option<UnixSeconds> {
+        self.accounts()
+            .ok()?
+            .sessions
+            .get(&account)
+            .copied()
+            .map(UnixSeconds::new)
+    }
+    pub(crate) fn operator() -> AccountId32 {
+        info().root_account
+    }
+    pub(crate) fn system_wallet() -> WalletId {
+        WalletId::from_bytes([9; 16])
+    }
+    /// The routes, while their server runs.
+    pub(crate) fn router(&self) -> ChainResult<Router> {
+        if *self.running.borrow() {
+            Ok(self.routes.clone())
+        } else {
+            Err(Self::no_passkeys())
+        }
+    }
+}
 
 struct Server {
     url: String,
     stop: watch::Sender<bool>,
     task: JoinHandle<Result<(), std::io::Error>>,
+    /// The chain whose routes are this server's.
+    chain: Arc<FakeChain>,
 }
 impl Server {
     async fn start(router: Router) -> Result<Self, Error> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?);
         let (stop, mut stopping) = watch::channel(false);
+        let (running, alive) = watch::channel(true);
+        let chain = Arc::new(FakeChain {
+            routes: router.clone(),
+            running: alive,
+            accounts: std::sync::Mutex::default(),
+        });
         let task = tokio::spawn(async move {
-            axum::serve(listener, router)
+            let served = axum::serve(listener, router)
                 .with_graceful_shutdown(async move {
                     let _ = stopping.changed().await;
                 })
-                .await
+                .await;
+            let _ = running.send(false);
+            served
         });
-        Ok(Self { url, stop, task })
+        Ok(Self {
+            url,
+            stop,
+            task,
+            chain,
+        })
     }
     async fn finish(self) -> Result<(), Error> {
         self.stop.send(true).map_err(|_| Error::Internal)?;
@@ -147,17 +291,6 @@ fn fake() -> Result<Arc<Mutex<Fake>>, ContractError> {
 }
 fn internal(fake: Arc<Mutex<Fake>>) -> Router {
     Router::new()
-        .route(
-            "/internal/wallets",
-            post(|Json(request): Json<ProvisionWalletRequest>| async move {
-                Json(WalletView {
-                    wallet_id: WalletId::from_bytes(request.principal_id.into_bytes()),
-                    principal_id: Some(request.principal_id),
-                    account_id: AccountId32::from_bytes(hash(request.principal_id.as_bytes())),
-                    lifecycle: WalletLifecycle::Active,
-                })
-            }),
-        )
         .route(
             "/internal/system-wallet",
             get(|| async {
@@ -333,17 +466,14 @@ async fn app(internal: &Server) -> Result<Arc<App>, Error> {
     admin.close().await;
     let separator = if base.contains('?') { '&' } else { '?' };
     let database_url = format!("{base}{separator}options=-csearch_path%3D{schema}");
-    let app = Arc::new(App::new(test_config(database_url, internal)?).await?);
-    auth::bootstrap(&app).await?;
-    Ok(app)
+    Ok(Arc::new(
+        App::new(test_config(database_url, internal)?).await?,
+    ))
 }
 fn test_config(database_url: String, internal: &Server) -> Result<Config, Error> {
     Ok(Config {
         bind_addr: "127.0.0.1:0".into(),
         database_url,
-        custody_url: internal.url.clone(),
-        provider_url: internal.url.clone(),
-        service_token: Zeroizing::new("test-service-token-not-a-production-secret".into()),
         allowed_origins: BTreeSet::from([
             "http://localhost:8088".into(),
             "http://localhost:3000".into(),
@@ -355,7 +485,14 @@ fn test_config(database_url: String, internal: &Server) -> Result<Config, Error>
         admin_password: Zeroizing::new(PASSWORD.into()),
         openapi: "{}".into(),
         platform: crate::platform::load(None)?,
-        chain: None,
+        chain: crate::state::ChainConfig {
+            snapshot: "unused".into(),
+            data_dir: "unused".into(),
+            contracts_dir: "unused".into(),
+            derivation_secret: Zeroizing::new(DERIVATION_SECRET.into()),
+            community: None,
+            fake: Some(internal.chain.clone()),
+        },
     })
 }
 async fn register(app: &App, name: &str) -> Result<(Session, String), Box<dyn std::error::Error>> {
@@ -368,6 +505,39 @@ async fn register(app: &App, name: &str) -> Result<(Session, String), Box<dyn st
         },
     )
     .await?;
+    session_of(app, &response).await
+}
+/// Log in with the test password.
+async fn login(app: &App, name: &str) -> Result<(Session, String), Box<dyn std::error::Error>> {
+    let response = auth::login(
+        app,
+        LoginRequest {
+            username: name.into(),
+            password: PASSWORD.into(),
+        },
+    )
+    .await?;
+    session_of(app, &response).await
+}
+/// Another instance beside `app` with `config`: the same database and chain,
+/// without the start that ends every session.
+fn replica(app: &App, config: Config) -> App {
+    App {
+        config,
+        db: app.db.clone(),
+        chain: app.chain.clone(),
+        ceremonies: std::sync::Mutex::default(),
+        credentials: app.credentials.clone(),
+        password_slots: Arc::new(tokio::sync::Semaphore::new(4)),
+        request_slots: tokio::sync::Semaphore::new(128),
+        stream_slots: Arc::new(tokio::sync::Semaphore::new(256)),
+    }
+}
+/// The session a response's cookie opened.
+async fn session_of(
+    app: &App,
+    response: &Response,
+) -> Result<(Session, String), Box<dyn std::error::Error>> {
     let cookie = response
         .headers()
         .get(header::SET_COOKIE)
@@ -716,19 +886,104 @@ async fn http_auth_cors_csrf_password_and_typed_commands() -> TestResult {
 }
 
 #[tokio::test]
-async fn passkey_username_login_keeps_the_existing_custodial_account() -> TestResult {
-    use webauthn_authenticator_rs::{WebauthnAuthenticator, softpasskey::SoftPasskey};
-    use webauthn_rs::prelude::{CreationChallengeResponse, RequestChallengeResponse, Url};
+async fn a_password_change_whose_answer_was_lost_is_settled_from_the_chain() -> TestResult {
+    const NEXT: &str = "adapter-test-password-456";
+    let internal = Server::start(internal(fake()?)).await?;
+    let app = app(&internal).await?;
+    register(&app, "alice").await?;
+    let login = |password: &str| {
+        auth::login(
+            &app,
+            LoginRequest {
+                username: "alice".into(),
+                password: password.into(),
+            },
+        )
+    };
+    let record =
+        "SELECT password_hash, password_hash_next FROM principals WHERE username = 'alice'";
+    let (stored, _): (String, Option<String>) = sqlx::query_as(record).fetch_one(&app.db).await?;
 
+    // The chain never took the new device: the next login forgets it, and
+    // the current password stands.
+    let (lost, _) = auth::new_device(&app, Zeroizing::new(NEXT.into())).await?;
+    sqlx::query("UPDATE principals SET password_hash_next = $1 WHERE username = 'alice'")
+        .bind(&lost)
+        .execute(&app.db)
+        .await?;
+    assert!(matches!(login(NEXT).await, Err(Error::Unauthorized)));
+    assert_eq!(login(PASSWORD).await?.status(), StatusCode::OK);
+    assert_eq!(
+        sqlx::query_as::<_, (String, Option<String>)>(record)
+            .fetch_one(&app.db)
+            .await?,
+        (stored.clone(), None)
+    );
+
+    // The chain took it, though the database never heard: the next login
+    // finds the new device on the chain, and the new password stands.
+    let old = auth::unlock_device(&app, Zeroizing::new(PASSWORD.into()), &stored)
+        .await?
+        .ok_or("the current password unlocks its device")?;
+    let (next, new) = auth::new_device(&app, Zeroizing::new(NEXT.into())).await?;
+    sqlx::query("UPDATE principals SET password_hash_next = $1 WHERE username = 'alice'")
+        .bind(&next)
+        .execute(&app.db)
+        .await?;
+    internal.chain.replace_device("alice", &old, &new)?;
+    assert!(matches!(login(PASSWORD).await, Err(Error::Unauthorized)));
+    assert_eq!(login(NEXT).await?.status(), StatusCode::OK);
+    assert_eq!(
+        sqlx::query_as::<_, (String, Option<String>)>(record)
+            .fetch_one(&app.db)
+            .await?,
+        (next, None)
+    );
+    internal.finish().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn records_that_are_not_devices_are_refused() -> TestResult {
+    // A password hash is not a device: no password unlocks it.
+    const HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA";
+    let internal = Server::start(internal(fake()?)).await?;
+    let app = app(&internal).await?;
+    register(&app, "bob").await?;
+    sqlx::query("UPDATE principals SET password_hash = $1 WHERE username = 'bob'")
+        .bind(HASH)
+        .execute(&app.db)
+        .await?;
+    let login = auth::login(
+        &app,
+        LoginRequest {
+            username: "bob".into(),
+            password: PASSWORD.into(),
+        },
+    )
+    .await;
+    assert!(matches!(login, Err(Error::Unauthorized)));
+    // Nor does the API start with such an administrator.
+    sqlx::query("UPDATE principals SET password_hash = $1 WHERE is_admin")
+        .bind(HASH)
+        .execute(&app.db)
+        .await?;
+    assert!(matches!(
+        App::new(test_config(app.config.database_url.clone(), &internal)?).await,
+        Err(Error::Config)
+    ));
+    internal.finish().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn passkey_login_refuses_unknown_users_and_users_without_a_passkey() -> TestResult {
     const ORIGIN: &str = "http://localhost:8088";
     let internal = Server::start(internal(fake()?)).await?;
     let app = app(&internal).await?;
     let adapter = Server::start(http::router(app.clone())).await?;
     let client = reqwest::Client::new();
-    let (alice, cookie) = register(&app, "alice").await?;
     register(&app, "bob").await?;
-    let origin = Url::parse(ORIGIN)?;
-
     for name in ["bob", "unknown", "bad username!"] {
         let response = client
             .post(format!("{}/api/auth/passkeys/login/options", adapter.url))
@@ -743,86 +998,6 @@ async fn passkey_username_login_keeps_the_existing_custodial_account() -> TestRe
             "invalid_credentials"
         );
     }
-
-    let response = client
-        .post(format!(
-            "{}/api/auth/passkeys/register/options",
-            adapter.url
-        ))
-        .header(header::ORIGIN, ORIGIN)
-        .header(header::COOKIE, &cookie)
-        .header("X-CSRF-Token", &alice.view.csrf_token)
-        .json(&serde_json::json!({"currentPassword": PASSWORD}))
-        .send()
-        .await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    let registration: serde_json::Value = response.json().await?;
-    let mut authenticator = WebauthnAuthenticator::new(SoftPasskey::new(true));
-    let options: CreationChallengeResponse =
-        serde_json::from_value(registration["options"].clone())?;
-    let credential = authenticator.do_registration(origin.clone(), options)?;
-    let response = client
-        .post(format!("{}/api/auth/passkeys/register/verify", adapter.url))
-        .header(header::ORIGIN, ORIGIN)
-        .header(header::COOKIE, &cookie)
-        .header("X-CSRF-Token", &alice.view.csrf_token)
-        .json(&serde_json::json!({
-            "ceremonyId": registration["ceremonyId"],
-            "credential": credential,
-        }))
-        .send()
-        .await?;
-    assert_eq!(response.status(), StatusCode::CREATED);
-
-    let response = client
-        .post(format!("{}/api/auth/passkeys/login/options", adapter.url))
-        .header(header::ORIGIN, ORIGIN)
-        .json(&serde_json::json!({"username": "ALICE"}))
-        .send()
-        .await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    let login: serde_json::Value = response.json().await?;
-    let options: RequestChallengeResponse = serde_json::from_value(login["options"].clone())?;
-    let assertion = authenticator.do_authentication(origin, options)?;
-    let proof = serde_json::json!({
-        "ceremonyId": login["ceremonyId"],
-        "credential": assertion,
-    });
-    let response = client
-        .post(format!("{}/api/auth/passkeys/login/verify", adapter.url))
-        .json(&proof)
-        .send()
-        .await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    let passkey_cookie = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .ok_or("passkey session cookie missing")?
-        .to_str()?
-        .split(';')
-        .next()
-        .ok_or("passkey session cookie missing")?
-        .to_owned();
-    let view: SessionView = response.json().await?;
-    assert_eq!(view.principal_id, alice.view.principal_id);
-    assert_eq!(view.account_id, alice.view.account_id);
-    let response = client
-        .get(format!("{}/api/auth/session", adapter.url))
-        .header(header::COOKIE, passkey_cookie)
-        .send()
-        .await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.json::<SessionView>().await?.account_id,
-        alice.view.account_id
-    );
-    let response = client
-        .post(format!("{}/api/auth/passkeys/login/verify", adapter.url))
-        .json(&proof)
-        .send()
-        .await?;
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-
     adapter.finish().await?;
     internal.finish().await?;
     Ok(())
@@ -1850,9 +2025,6 @@ async fn chain_app(snapshot: &str, data_dir: &std::path::Path) -> Result<Arc<App
         App::new(Config {
             bind_addr: "127.0.0.1:0".into(),
             database_url: format!("{base}{separator}options=-csearch_path%3D{schema}"),
-            custody_url: String::new(),
-            provider_url: String::new(),
-            service_token: Zeroizing::new(String::new()),
             allowed_origins: BTreeSet::from(["http://localhost:8088".into()]),
             cookie_secure: false,
             enable_mock_funding: true,
@@ -1861,19 +2033,17 @@ async fn chain_app(snapshot: &str, data_dir: &std::path::Path) -> Result<Arc<App
             admin_password: Zeroizing::new(PASSWORD.into()),
             openapi: "{}".into(),
             platform: crate::platform::load(None)?,
-            chain: Some(crate::state::ChainConfig {
+            chain: crate::state::ChainConfig {
                 snapshot: snapshot.into(),
                 data_dir: data_dir.into(),
                 contracts_dir: concat!(env!("CARGO_MANIFEST_DIR"), "/../../bundles").into(),
-                derivation_secret: Zeroizing::new(
-                    "a-derivation-secret-for-tests-only-0123456789".into(),
-                ),
+                derivation_secret: Zeroizing::new(DERIVATION_SECRET.into()),
                 community: Some(4242),
-            }),
+                fake: None,
+            },
         })
         .await?,
     );
-    auth::bootstrap(&app).await?;
     Ok(app)
 }
 
@@ -1883,8 +2053,9 @@ async fn chain_app(snapshot: &str, data_dir: &std::path::Path) -> Result<Arc<App
 #[tokio::test]
 #[ignore = "needs KREIVO_FORK_SNAPSHOT"]
 async fn on_a_fork_a_passkey_logs_in_and_its_session_signs() -> TestResult {
+    use reqwest::Url;
     use webauthn_authenticator_rs::{WebauthnAuthenticator, softpasskey::SoftPasskey};
-    use webauthn_rs::prelude::{CreationChallengeResponse, RequestChallengeResponse, Url};
+    use webauthn_rs_proto::{CreationChallengeResponse, RequestChallengeResponse};
 
     const ORIGIN: &str = "http://localhost:8088";
     const SECOND: &str = "a-second-adapter-test-password";
@@ -1935,6 +2106,48 @@ async fn on_a_fork_a_passkey_logs_in_and_its_session_signs() -> TestResult {
         .send()
         .await?;
     assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+    // A registration's ceremony belongs to the session that began it, and
+    // is used once.
+    let response = client
+        .post(url("/api/auth/login"))
+        .header(header::ORIGIN, ORIGIN)
+        .json(&serde_json::json!({"username": "alice", "password": PASSWORD}))
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let other_cookie = cookie_of(&response)?;
+    let other: serde_json::Value = response.json().await?;
+    let response = client
+        .post(url("/api/auth/passkeys/register/options"))
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::COOKIE, &cookie)
+        .header("X-CSRF-Token", session["csrfToken"].as_str().ok_or("csrf")?)
+        .json(&serde_json::json!({"currentPassword": PASSWORD}))
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let stray: serde_json::Value = response.json().await?;
+    let options: CreationChallengeResponse = serde_json::from_value(stray["options"].clone())?;
+    let credential = WebauthnAuthenticator::new(SoftPasskey::new(true))
+        .do_registration(Url::parse(ORIGIN)?, options)
+        .map_err(|error| format!("create: {error:?}"))?;
+    let proof = serde_json::json!({"ceremonyId": stray["ceremonyId"], "credential": credential});
+    for (cookie, csrf) in [
+        (&other_cookie, &other["csrfToken"]),
+        (&cookie, &session["csrfToken"]),
+    ] {
+        let response = client
+            .post(url("/api/auth/passkeys/register/verify"))
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::COOKIE, cookie)
+            .header("X-CSRF-Token", csrf.as_str().ok_or("csrf")?)
+            .json(&proof)
+            .send()
+            .await?;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
     let response = client
         .post(url("/api/auth/passkeys/register/options"))
         .header(header::ORIGIN, ORIGIN)
@@ -1998,9 +2211,43 @@ async fn on_a_fork_a_passkey_logs_in_and_its_session_signs() -> TestResult {
 
     // The passkey logs in: the same account, a new session. The account is
     // a member of the community, whose pool pays for opening it.
-    let chain = app.chain.as_ref().ok_or("no chain")?;
+    let crate::chain::Chain::Kreivo(chain) = &app.chain else {
+        return Err("no fork".into());
+    };
     let account: protocol::AccountId32 = session["accountId"].as_str().ok_or("account")?.parse()?;
     let balance = chain.balance(account).await?;
+
+    // A login's ceremony ends with its time.
+    let response = client
+        .post(url("/api/auth/passkeys/login/options"))
+        .header(header::ORIGIN, ORIGIN)
+        .json(&serde_json::json!({"username": "alice"}))
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let stale: serde_json::Value = response.json().await?;
+    for ceremony in app
+        .ceremonies
+        .lock()
+        .map_err(|_| "ceremonies")?
+        .values_mut()
+    {
+        if let crate::auth::passkeys::chain::Ceremony::Login { expires, .. } = ceremony {
+            *expires = 0;
+        }
+    }
+    let options: RequestChallengeResponse = serde_json::from_value(stale["options"].clone())?;
+    let assertion = authenticator
+        .do_authentication(origin.clone(), options)
+        .map_err(|error| format!("get: {error:?}"))?;
+    let response = client
+        .post(url("/api/auth/passkeys/login/verify"))
+        .header(header::ORIGIN, ORIGIN)
+        .json(&serde_json::json!({"ceremonyId": stale["ceremonyId"], "credential": assertion}))
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
     let response = client
         .post(url("/api/auth/passkeys/login/options"))
         .header(header::ORIGIN, ORIGIN)
@@ -2013,15 +2260,24 @@ async fn on_a_fork_a_passkey_logs_in_and_its_session_signs() -> TestResult {
     let assertion = authenticator
         .do_authentication(origin, options)
         .map_err(|error| format!("get: {error:?}"))?;
+    let proof = serde_json::json!({"ceremonyId": login["ceremonyId"], "credential": assertion});
     let response = client
         .post(url("/api/auth/passkeys/login/verify"))
         .header(header::ORIGIN, ORIGIN)
-        .json(&serde_json::json!({"ceremonyId": login["ceremonyId"], "credential": assertion}))
+        .json(&proof)
         .send()
         .await?;
     assert_eq!(response.status(), StatusCode::OK);
     let passkey_cookie = cookie_of(&response)?;
     let passkey_session: serde_json::Value = response.json().await?;
+    // The same answer again is not taken: a ceremony is used once.
+    let response = client
+        .post(url("/api/auth/passkeys/login/verify"))
+        .header(header::ORIGIN, ORIGIN)
+        .json(&proof)
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(passkey_session["accountId"], session["accountId"]);
     assert_ne!(passkey_cookie, cookie);
     assert_eq!(chain.balance(account).await?, balance, "the member paid");
@@ -2142,7 +2398,9 @@ async fn on_a_fork_a_passkey_logs_in_and_its_session_signs() -> TestResult {
 
     // A change whose answer was lost left a record of a device the chain
     // never got: a login settles it, and the password that stands still works.
-    let chain = app.chain.as_ref().ok_or("no chain")?;
+    let crate::chain::Chain::Kreivo(chain) = &app.chain else {
+        return Err("no fork".into());
+    };
     let stored: String =
         sqlx::query_scalar("SELECT password_hash FROM principals WHERE username = 'alice'")
             .fetch_one(&app.db)

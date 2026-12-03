@@ -397,10 +397,8 @@ fn with_cors(mut response: Response, origin: Option<HeaderValue>) -> Response {
 }
 async fn ready(State(app): State<Arc<App>>) -> Result<StatusCode, Error> {
     sqlx::query("SELECT 1").execute(&app.db).await?;
-    let _: ProviderInfo = app.get(&app.config.provider_url, "/internal/info").await?;
-    let _: WalletView = app
-        .get(&app.config.custody_url, "/internal/system-wallet")
-        .await?;
+    let _: ProviderInfo = app.get("/internal/info").await?;
+    let _: WalletView = app.get("/internal/system-wallet").await?;
     Ok(StatusCode::OK)
 }
 async fn openapi(State(app): State<Arc<App>>) -> impl IntoResponse {

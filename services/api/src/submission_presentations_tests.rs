@@ -143,6 +143,8 @@ async fn submission_links_are_private_immutable_retryable_and_persistent() -> Te
     server.finish().await?;
     let restarted =
         Arc::new(App::new(test_config(app.config.database_url.clone(), &internal)?).await?);
+    // A restart ends every session.
+    let (_, client_cookie) = login(&restarted, "delivery_client").await?;
     let server = Server::start(http::router(restarted.clone())).await?;
     let url = format!(
         "{}/api/completion-submissions/{submission_id}/presentation",

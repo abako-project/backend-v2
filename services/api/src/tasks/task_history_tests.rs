@@ -81,7 +81,7 @@ async fn retained_task_results_reopen_and_replay_both_routes_without_signing() -
     let fake = fake()?;
     let internal = Server::start(internal(fake.clone())).await?;
     let app = app(&internal).await?;
-    let (alice, cookie) = register(&app, "task_history_alice").await?;
+    let (alice, _) = register(&app, "task_history_alice").await?;
     let (bob, _) = register(&app, "task_history_bob").await?;
     let id = OperationId::from_bytes([61; 16]);
     let mut command = task_command()?;
@@ -101,6 +101,8 @@ async fn retained_task_results_reopen_and_replay_both_routes_without_signing() -
     let database_url = app.config.database_url.clone();
     drop(app);
     let reopened = Arc::new(App::new(test_config(database_url, &internal)?).await?);
+    // A restart ends every session.
+    let (alice, cookie) = login(&reopened, "task_history_alice").await?;
     let actual = operations::read(&reopened, &alice, id).await?;
     assert_eq!(actual.status, ProviderOperationStatus::Finalized);
     assert_eq!(actual.task_result, Some(result));

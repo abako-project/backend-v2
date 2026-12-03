@@ -26,10 +26,10 @@ pub(crate) async fn allocation(
         return Ok(None);
     };
     let allocated: TaskAllocation = app
-        .get(
-            &app.config.provider_url,
-            &format!("/internal/task-allocations/{}", receipt.operation_id),
-        )
+        .get(&format!(
+            "/internal/task-allocations/{}",
+            receipt.operation_id
+        ))
         .await?;
     if allocated.receipt != receipt
         || allocated.project_id != *project_id

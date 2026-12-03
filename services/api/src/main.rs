@@ -4,6 +4,7 @@ mod bramp;
 mod catalog;
 mod catalog_claims;
 mod catalog_metadata;
+mod chain;
 mod creation_metadata;
 mod disputes;
 mod evidence;
@@ -41,30 +42,27 @@ async fn main() -> Result<(), Error> {
         return Err(Error::Config);
     }
     tasks::state::initialize_empty(&app).await?;
-    auth::bootstrap(&app).await?;
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
     let (stop, stopping) = watch::channel(false);
     let mut tasks = JoinSet::new();
     tasks.spawn(operations::run(app.clone(), stopping.clone()));
     tasks.spawn(notifications::run(app.clone(), stopping.clone()));
-    if let Some(chain) = app.chain.clone() {
-        // The fork's clock moves only when asked: keep it on the wall clock,
-        // so that sessions end and weeks turn while nothing is submitted.
-        let mut stopping = stopping.clone();
-        let ticking = app.clone();
-        tasks.spawn(async move {
-            loop {
-                tokio::select! {
-                    () = tokio::time::sleep(Duration::from_secs(30)) => {}
-                    _ = stopping.changed() => return Ok(()),
-                }
-                auth::passkeys::chain::purge(&ticking);
-                if let Err(error) = chain.tick().await {
-                    tracing::warn!(%error, "the fork's clock was not moved");
-                }
+    // The fork's clock moves only when asked: keep it on the wall clock, so
+    // that sessions end and weeks turn while nothing is submitted.
+    let mut ticker = stopping.clone();
+    let ticking = app.clone();
+    tasks.spawn(async move {
+        loop {
+            tokio::select! {
+                () = tokio::time::sleep(Duration::from_secs(30)) => {}
+                _ = ticker.changed() => return Ok(()),
             }
-        });
-    }
+            auth::passkeys::chain::purge(&ticking);
+            if let Err(error) = ticking.chain.tick().await {
+                tracing::warn!(%error, "the fork's clock was not moved");
+            }
+        }
+    });
     let mut server_stop = stopping;
     tasks.spawn(async move {
         axum::serve(listener, http::router(app))

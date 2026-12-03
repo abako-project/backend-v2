@@ -1,3 +1,4 @@
+use crate::chain::Chain;
 use axum::{
     Json,
     http::StatusCode,
@@ -86,9 +87,6 @@ pub(crate) fn public_error(status: StatusCode, code: &str) -> Response {
 pub(crate) struct Config {
     pub(crate) bind_addr: String,
     pub(crate) database_url: String,
-    pub(crate) custody_url: String,
-    pub(crate) provider_url: String,
-    pub(crate) service_token: Zeroizing<String>,
     pub(crate) allowed_origins: BTreeSet<String>,
     pub(crate) cookie_secure: bool,
     pub(crate) enable_mock_funding: bool,
@@ -97,8 +95,7 @@ pub(crate) struct Config {
     pub(crate) admin_password: Zeroizing<String>,
     pub(crate) openapi: String,
     pub(crate) platform: protocol::PlatformProfile,
-    /// Set when the contracts run on Kreivo instead of the provider service.
-    pub(crate) chain: Option<ChainConfig>,
+    pub(crate) chain: ChainConfig,
 }
 /// The contracts on a fork of Kreivo, in this process.
 pub(crate) struct ChainConfig {
@@ -113,22 +110,22 @@ pub(crate) struct ChainConfig {
     /// The ID of a community to set up on the fork and make every account a
     /// member of, so that its usage subscription pays their fees.
     pub(crate) community: Option<u16>,
+    /// A fake chain in place of the fork.
+    #[cfg(test)]
+    pub(crate) fake: Option<std::sync::Arc<crate::tests::FakeChain>>,
 }
 impl ChainConfig {
-    /// The chain's settings, if `KREIVO_URL` asks for one.
+    /// The chain's settings, from `KREIVO_URL` and the variables beside it.
     fn from_env(
         secret: &impl Fn(&'static str) -> Result<Zeroizing<String>, Error>,
-    ) -> Result<Option<Self>, Error> {
-        let url = match env::var("KREIVO_URL") {
-            Ok(url) if !url.is_empty() => url,
-            _ => return Ok(None),
-        };
+    ) -> Result<Self, Error> {
+        let url = env::var("KREIVO_URL").map_err(|_| Error::Config)?;
         let derivation_secret = secret("DERIVATION_SECRET_FILE")?;
         if derivation_secret.len() < 32 {
             return Err(Error::Config);
         }
         let directory = |name| env::var_os(name).map(Into::into).ok_or(Error::Config);
-        Ok(Some(Self {
+        Ok(Self {
             snapshot: url.strip_prefix("fork:").ok_or(Error::Config)?.into(),
             data_dir: directory("KREIVO_DATA_DIR")?,
             contracts_dir: directory("KREIVO_CONTRACTS_DIR")?,
@@ -137,7 +134,9 @@ impl ChainConfig {
                 Ok(id) => Some(id.parse().map_err(|_| Error::Config)?),
                 Err(_) => None,
             },
-        }))
+            #[cfg(test)]
+            fake: None,
+        })
     }
 }
 impl Config {
@@ -165,21 +164,6 @@ impl Config {
                 return Err(Error::Config);
             }
         }
-        let internal_url = |name: &str| -> Result<String, Error> {
-            let value = env::var(name).map_err(|_| Error::Config)?;
-            let parsed = reqwest::Url::parse(&value).map_err(|_| Error::Config)?;
-            if parsed.scheme() != "http"
-                || parsed.host_str().is_none()
-                || !parsed.username().is_empty()
-                || parsed.password().is_some()
-                || parsed.query().is_some()
-                || parsed.fragment().is_some()
-                || parsed.path() != "/"
-            {
-                return Err(Error::Config);
-            }
-            Ok(value.trim_end_matches('/').to_owned())
-        };
         let openapi = fs::read_to_string(
             env::var("OPENAPI_PATH").unwrap_or_else(|_| "contracts/openapi.json".into()),
         )?;
@@ -201,28 +185,11 @@ impl Config {
                 _ => return Err(Error::Config),
             };
         let chain = ChainConfig::from_env(&required_secret)?;
-        // With the chain in this process there are no private services to reach.
-        let (custody_url, provider_url, service_token) = if chain.is_some() {
-            (String::new(), String::new(), Zeroizing::new(String::new()))
-        } else {
-            let service_token = required_secret("INTERNAL_SERVICE_TOKEN_FILE")?;
-            if service_token.len() < 32 {
-                return Err(Error::Config);
-            }
-            (
-                internal_url("CUSTODY_URL")?,
-                internal_url("MOCK_PROVIDER_URL")?,
-                service_token,
-            )
-        };
         Ok(Self {
             bind_addr: env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into()),
             database_url: env::var("ADAPTER_DATABASE_URL").unwrap_or_else(|_| {
                 "postgres://digesta:digesta-local-only@postgres:5432/digesta_adapter".into()
             }),
-            custody_url,
-            provider_url,
-            service_token,
             allowed_origins: origins,
             cookie_secure,
             enable_mock_funding,
@@ -242,9 +209,8 @@ impl Config {
 pub(crate) struct App {
     pub(crate) config: Config,
     pub(crate) db: PgPool,
-    pub(crate) client: reqwest::Client,
-    /// The contracts on Kreivo, when they are not behind the provider service.
-    pub(crate) chain: Option<chain_provider::Provider>,
+    /// The contracts on a fork of Kreivo.
+    pub(crate) chain: Chain,
     /// The passkey ceremonies under way on the chain.
     pub(crate) ceremonies:
         std::sync::Mutex<std::collections::HashMap<String, crate::auth::passkeys::chain::Ceremony>>,
@@ -257,7 +223,7 @@ pub(crate) struct App {
 }
 impl App {
     pub(crate) async fn new(config: Config) -> Result<Self, Error> {
-        crate::auth::passkeys::configured_webauthn()?;
+        crate::auth::passkeys::chain::check_relying_party()?;
         let db = PgPoolOptions::new()
             .max_connections(16)
             .acquire_timeout(Duration::from_secs(5))
@@ -287,74 +253,63 @@ impl App {
                 .await?;
         }
         setup.commit().await?;
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(5))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| Error::Config)?;
-        let chain = match &config.chain {
-            Some(chain) => {
-                crate::auth::passkeys::chain::check_relying_party()?;
-                // The database and the saved fork describe one marketplace: a
-                // new one beside an old other is refused before anything is
-                // written, not repaired. A fork is new until its first start
-                // is over, and until then only the administrator exists.
-                let resumed = chain_provider::Provider::saved(&chain.data_dir);
-                // Only a record this mode wrote is written again: an
-                // administrator of the service mode is left alone and refused.
-                let devices = format!("{}%", crate::auth::DEVICE_PREFIX);
-                let (principals, administrators, unfinished): (i64, i64, i64) = sqlx::query_as(
-                    "SELECT COUNT(*), COUNT(*) FILTER (WHERE username = $1 AND is_admin), COUNT(*) FILTER (WHERE is_admin AND account_id IS NULL AND password_hash LIKE $2) FROM principals",
-                )
-                .bind(config.admin_username.to_ascii_lowercase())
+        let chain = &config.chain;
+        // The database and the saved fork describe one marketplace: a new one
+        // beside an old other is refused before anything is written, not
+        // repaired. A fork is new until its first start is over, and until
+        // then only the administrator exists.
+        let resumed = Chain::saved(chain);
+        // Only a device record is written again: any other administrator
+        // record is left alone and refused.
+        let devices = format!("{}%", crate::auth::DEVICE_PREFIX);
+        let (principals, administrators, unfinished): (i64, i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*), COUNT(*) FILTER (WHERE username = $1 AND is_admin), COUNT(*) FILTER (WHERE is_admin AND account_id IS NULL AND password_hash LIKE $2) FROM principals",
+        )
+        .bind(config.admin_username.to_ascii_lowercase())
+        .bind(&devices)
+        .fetch_one(&db)
+        .await?;
+        // A saved fork has its administrator here. A new fork has nobody, or
+        // the administrator of a first start that did not finish, who is
+        // written again.
+        let leftover = principals == 1 && unfinished == 1;
+        if (resumed && administrators != 1) || (!resumed && principals > 0 && !leftover) {
+            tracing::error!(
+                resumed,
+                "the database and the saved fork do not belong together"
+            );
+            return Err(Error::Config);
+        }
+        if !resumed && leftover {
+            sqlx::query("DELETE FROM principals WHERE is_admin AND account_id IS NULL AND password_hash LIKE $1")
                 .bind(&devices)
-                .fetch_one(&db)
+                .execute(&db)
                 .await?;
-                // A saved fork has its administrator here. A new fork has
-                // nobody, or the administrator of a first start that did not
-                // finish, who is written again.
-                let leftover = principals == 1 && unfinished == 1;
-                if (resumed && administrators != 1) || (!resumed && principals > 0 && !leftover) {
-                    tracing::error!(
-                        resumed,
-                        "the database and the saved fork do not belong together"
-                    );
-                    return Err(Error::Config);
-                }
-                if !resumed && leftover {
-                    sqlx::query("DELETE FROM principals WHERE is_admin AND account_id IS NULL AND password_hash LIKE $1")
-                        .bind(&devices)
-                        .execute(&db)
-                        .await?;
-                }
-                // The administrator's pass account is the Dao's operator.
-                let (device, _) = crate::auth::bootstrap_device(&db, &config).await?;
-                // A session's key lives in this process: none survives a restart.
-                sqlx::query("DELETE FROM sessions").execute(&db).await?;
-                let provider = chain_provider::Provider::open(
-                    chain_provider::Config {
-                        snapshot: chain.snapshot.clone(),
-                        data_dir: chain.data_dir.clone(),
-                        contracts_dir: chain.contracts_dir.clone(),
-                        mock_funding: config.enable_mock_funding,
-                        operator_user: config.admin_username.to_ascii_lowercase(),
-                        community: chain.community,
-                    },
-                    device.as_ref(),
-                )
-                .await
-                .map_err(|error| {
-                    tracing::error!(%error, "the chain could not be started");
-                    Error::Config
-                })?;
-                Some(provider)
-            }
-            None => None,
-        };
+        }
+        // The administrator's pass account is the Dao's operator.
+        let (device, _) = crate::auth::bootstrap_device(&db, &config).await?;
+        // A session's key lives in this process: none survives a restart.
+        sqlx::query("DELETE FROM sessions").execute(&db).await?;
+        let chain = Chain::open(
+            chain_provider::Config {
+                snapshot: chain.snapshot.clone(),
+                data_dir: chain.data_dir.clone(),
+                contracts_dir: chain.contracts_dir.clone(),
+                mock_funding: config.enable_mock_funding,
+                operator_user: config.admin_username.to_ascii_lowercase(),
+                community: chain.community,
+            },
+            chain,
+            device.as_ref(),
+        )
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "the chain could not be started");
+            Error::Config
+        })?;
         Ok(Self {
             config,
             db,
-            client,
             chain,
             ceremonies: std::sync::Mutex::default(),
             credentials: Arc::default(),
@@ -363,75 +318,45 @@ impl App {
             stream_slots: Arc::new(Semaphore::new(256)),
         })
     }
-    /// Send a request to a private service, or answer it from the chain in
-    /// this process when there is one.
+    /// Ask the chain's wallet and provider routes, in this process.
     pub(crate) async fn send(
         &self,
-        method: reqwest::Method,
-        base: &str,
+        method: axum::http::Method,
         path: &str,
         body: Option<Vec<u8>>,
     ) -> Result<InternalResponse, Error> {
-        if let Some(chain) = &self.chain {
-            use tower::ServiceExt;
-            let router = chain.router().map_err(|_| Error::Dependency)?;
-            let request = axum::http::Request::builder()
-                .method(method)
-                .uri(path)
-                .header(
-                    axum::http::header::AUTHORIZATION,
-                    format!("Bearer {}", chain.token()),
-                )
-                .header(axum::http::header::CONTENT_TYPE, "application/json")
-                .body(axum::body::Body::from(body.unwrap_or_default()))
-                .map_err(|_| Error::Internal)?;
-            let response = router
-                .oneshot(request)
-                .await
-                .map_err(|_| Error::Dependency)?;
-            let status = response.status();
-            let body = axum::body::to_bytes(response.into_body(), RESPONSE_LIMIT)
-                .await
-                .map_err(|_| Error::Dependency)?
-                .to_vec();
-            return Ok(InternalResponse { status, body });
-        }
-        let mut request = self
-            .client
-            .request(method, format!("{base}{path}"))
-            .bearer_auth(self.config.service_token.as_str());
-        if let Some(body) = body {
-            request = request
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(body);
-        }
-        let response = request.send().await.map_err(|_| Error::Dependency)?;
+        use tower::ServiceExt;
+        let (router, token) = self.chain.router().map_err(|_| Error::Dependency)?;
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(body.unwrap_or_default()))
+            .map_err(|_| Error::Internal)?;
+        let response = router
+            .oneshot(request)
+            .await
+            .map_err(|_| Error::Dependency)?;
         let status = response.status();
-        let body = if status.is_success() {
-            bounded_response(response).await?
-        } else {
-            Vec::new()
-        };
+        let body = axum::body::to_bytes(response.into_body(), RESPONSE_LIMIT)
+            .await
+            .map_err(|_| Error::Dependency)?
+            .to_vec();
         Ok(InternalResponse { status, body })
     }
-    pub(crate) async fn get<T: DeserializeOwned>(
-        &self,
-        base: &str,
-        path: &str,
-    ) -> Result<T, Error> {
-        self.send(reqwest::Method::GET, base, path, None)
+    pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
+        self.send(axum::http::Method::GET, path, None)
             .await?
             .decode()
     }
     pub(crate) async fn post<B: Serialize, T: DeserializeOwned>(
         &self,
-        base: &str,
         path: &str,
         body: &B,
     ) -> Result<T, Error> {
         self.send(
-            reqwest::Method::POST,
-            base,
+            axum::http::Method::POST,
             path,
             Some(serde_json::to_vec(body)?),
         )
@@ -439,9 +364,7 @@ impl App {
         .decode()
     }
     pub(crate) async fn snapshot(&self) -> Result<CoreSnapshot, Error> {
-        let snapshot: CoreSnapshot = self
-            .get(&self.config.provider_url, "/internal/snapshot")
-            .await?;
+        let snapshot: CoreSnapshot = self.get("/internal/snapshot").await?;
         if snapshot.schema_version != 5 {
             return Err(Error::Dependency);
         }
@@ -459,7 +382,7 @@ impl App {
         Ok(())
     }
 }
-/// The answer of a private service.
+/// The answer of the chain's wallet and provider routes.
 pub(crate) struct InternalResponse {
     pub(crate) status: StatusCode,
     body: Vec<u8>,
@@ -471,7 +394,7 @@ impl InternalResponse {
             return Err(Error::NotFound);
         }
         if !self.status.is_success() {
-            tracing::warn!(status = %self.status, "internal service returned an unsuccessful response");
+            tracing::warn!(status = %self.status, "the chain's routes returned an unsuccessful response");
             return Err(Error::Dependency);
         }
         serde_json::from_slice(&self.body).map_err(|_| Error::Dependency)
@@ -479,23 +402,6 @@ impl InternalResponse {
 }
 // ponytail: bounded whole snapshot for this POC; paginate provider reads as data grows.
 const RESPONSE_LIMIT: usize = 32 * 1024 * 1024;
-/// Bound responses from private services before decoding their payloads.
-async fn bounded_response(mut response: reqwest::Response) -> Result<Vec<u8>, Error> {
-    if response
-        .content_length()
-        .is_some_and(|size| size > RESPONSE_LIMIT as u64)
-    {
-        return Err(Error::Dependency);
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| Error::Dependency)? {
-        if chunk.len() > RESPONSE_LIMIT.saturating_sub(bytes.len()) {
-            return Err(Error::Dependency);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
-}
 pub(crate) fn now() -> Result<i64, Error> {
     i64::try_from(
         SystemTime::now()

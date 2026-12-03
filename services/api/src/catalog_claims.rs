@@ -210,7 +210,7 @@ pub(crate) async fn completion(
         ProviderCommand::DecideSkillRequest(request)
             if request.decision == SkillRequestDecision::Approve =>
         {
-            let info: ProviderInfo = app.get(&app.config.provider_url, "/internal/info").await?;
+            let info: ProviderInfo = app.get("/internal/info").await?;
             if info.provider_instance_id != generation {
                 return Err(Error::Dependency);
             }
