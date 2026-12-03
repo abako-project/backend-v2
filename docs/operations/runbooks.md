@@ -8,7 +8,7 @@ docker compose -f infra/compose.yaml logs --tail=100
 docker compose -f infra/compose.yaml exec gateway nginx -t
 ```
 
-If startup fails, check private file permissions, data-directory ownership, required environment variables, the snapshot path and health results. The API refuses a fork and a database that do not belong together, and a saved fork started with another `KREIVO_COMMUNITY`. Preserve that state for investigation rather than regenerating secrets over it.
+If startup fails, check private file permissions, data-directory ownership, required environment variables, the snapshot path and health results. The API refuses a fork and a database that do not belong together, a saved fork started with another `KREIVO_COMMUNITY`, a snapshot that is not of Kreivo, and a saved fork whose Dao was deployed from other contract bundles than the image's. Such a fork is not migrated: keep the image it was deployed with, or start a new data directory and database together. Preserve that state for investigation rather than regenerating secrets over it.
 
 For a pending operation, inspect its authorized API status. OutcomeUnknown means delivery is being reconciled and later work for that account can be blocked. Do not manually invent another operation or alter nonce/receipt rows.
 

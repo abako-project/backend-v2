@@ -16,8 +16,8 @@ directly: registration, login, password changes and passkeys.
   operator's pass account is registered, funded and then deploys the Dao, which
   makes it the Dao's operator.
 - **Start-up checks.** Every start refuses:
-  - a snapshot whose genesis hash is not Kreivo's (`kreivo::KREIVO_GENESIS`);
-  - a runtime without the Contracts, Assets and pass pallets, or one whose pass pallet takes no key devices;
+  - a chain whose genesis hash is not Kreivo's (`kreivo::KREIVO_GENESIS`);
+  - a runtime without the Contracts, Assets or pass pallet, or one whose pass pallet takes no key devices;
   - a Dao that does not run the code of `dao.contract`, or does not instantiate that of `project.contract`, in the contracts directory;
   - a Dao whose accounting does not reach the asset extension: configuring it again must be refused as already configured.
 

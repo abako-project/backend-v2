@@ -164,9 +164,8 @@ fn random<const N: usize>() -> Result<[u8; N], Error> {
     Ok(bytes)
 }
 
-/// Whether the Dao refused `configure_accounting` as already configured: the
-/// only refusal that comes after its balance was read through the asset
-/// extension.
+/// Whether the Dao refused `configure_accounting` as already configured,
+/// which it does after reading its balance through the asset extension.
 fn accounting_fixed(returned: &kreivo::Returned) -> bool {
     returned.reverted
         && <Result<Result<(), String>, u8> as parity_scale_codec::DecodeAll>::decode_all(
@@ -289,7 +288,7 @@ impl Provider {
         let chain = Chain::connect(&format!("fork:{}", source.display())).await?;
         let info = chain.info().await?;
         if info.genesis != kreivo::KREIVO_GENESIS {
-            return Err(Error::Invariant("the snapshot is not of Kreivo"));
+            return Err(Error::Invariant("the chain is not Kreivo"));
         }
         let onboarding = load_or_create_key(&config.data_dir.join("onboarding.seed"))?;
         // A snapshot is as old as the day it was taken.

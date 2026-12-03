@@ -284,7 +284,7 @@ async fn a_snapshot_of_another_chain_is_refused() -> Outcome {
     assert!(
         refused
             .as_deref()
-            .is_some_and(|error| error.contains("not of Kreivo")),
+            .is_some_and(|error| error.contains("the chain is not Kreivo")),
         "{refused:?}"
     );
     // Nothing was written before the refusal.
