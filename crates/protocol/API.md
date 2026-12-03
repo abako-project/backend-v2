@@ -34,7 +34,6 @@ the adapter's process. They are never public, and the gateway denies
 
 | Interface | Endpoint | Request | Response |
 |---|---|---|---|
-| Wallet | POST /internal/wallets | ProvisionWalletRequest | WalletView |
 | Wallet | GET /internal/system-wallet | — | WalletView, principalId=null |
 | Wallet | POST /internal/signing-jobs | CreateSigningJobRequest | 202 SigningJobView |
 | Wallet | GET /internal/signing-jobs/{operationId} | — | SigningJobView |

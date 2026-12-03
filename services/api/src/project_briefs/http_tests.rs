@@ -222,9 +222,18 @@ async fn project_briefs_are_private_persistent_and_do_not_change_provider_state(
     server.finish().await?;
     app.db.close().await;
     let restarted = Arc::new(App::new(config).await?);
-    let (_, owner_cookie) = login(&restarted, "brief_client").await?;
     let server = Server::start(http::router(restarted.clone())).await?;
     let url = format!("{}/api/projects/{project_id}/brief", server.url);
+    assert_eq!(
+        client
+            .get(&url)
+            .header(header::COOKIE, &owner_cookie)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let (_, owner_cookie) = login(&restarted, "brief_client").await?;
     assert_eq!(
         client
             .get(&url)

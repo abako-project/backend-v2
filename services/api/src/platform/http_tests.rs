@@ -113,7 +113,6 @@ async fn briefs_accept_configured_types_preserve_legacy_and_read_retired_types()
         request["expectedRevision"] = saved["revision"].clone();
     }
     server.finish().await?;
-    configured.db.close().await;
     let restarted =
         Arc::new(App::new(test_config(app.config.database_url.clone(), &dependency)?).await?);
     // A restart ends every session.

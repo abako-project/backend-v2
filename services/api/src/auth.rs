@@ -39,8 +39,8 @@ fn password(value: &str) -> Result<(), Error> {
     }
     Ok(())
 }
-/// What `password_hash` holds when a password is the device of a pass
-/// account: the salt of the derivation and the device's public key, in hex.
+/// What `password_hash` holds: a password is the device of a pass account,
+/// and this is the salt of the derivation and the device's public key, in hex.
 /// It holds no hash of the password and no seed.
 pub(crate) const DEVICE_PREFIX: &str = "$pass-device$v=1$";
 /// The device key of `password`: an sr25519 seed from Argon2id, keyed with
@@ -98,7 +98,7 @@ pub(crate) async fn bootstrap_device(
             .fetch_optional(db)
             .await?;
     if let Some(row) = existing {
-        // A record from the service mode is not a device: refuse to start.
+        // A record that is not a device's: refuse to start.
         let stored: String = row.try_get("password_hash")?;
         let (salt, public) = parse_device(&stored).ok_or(Error::Config)?;
         if !row.try_get::<bool, _>("is_admin")? {
@@ -194,7 +194,7 @@ pub(crate) fn chain_error(error: chain_provider::Error) -> Error {
     }
 }
 /// Make `name` a pass account with `device` if it is not one yet, and open
-/// its session. Stands where the wallet's provisioning stands otherwise.
+/// its session.
 async fn ensure_account(
     app: &App,
     chain: &Chain,
@@ -342,7 +342,7 @@ pub(crate) async fn settle(
     Ok(next)
 }
 
-/// Login when a password is the device of a pass account: the device the
+/// Login with a password: the device the
 /// password gives opens the session, and the chain has the last word.
 async fn device_login(
     app: &App,

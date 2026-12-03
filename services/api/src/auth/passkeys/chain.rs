@@ -1,8 +1,6 @@
-//! The passkey ceremonies when a passkey is a device of a pass account.
-//!
-//! The routes and their bodies are the same. What differs is whose challenge
-//! the passkey answers and who verifies the answer: the chain's and the
-//! chain. The API checks only what the chain does not, before submitting.
+//! The passkey ceremonies. A passkey is a device of a pass account: it
+//! answers the chain's challenge, and the chain verifies the answer. The API
+//! checks only what the chain does not, before submitting.
 use super::{CEREMONY_SECONDS, CeremonyOptions, LoginVerifyRequest, RegisterVerifyRequest};
 use crate::auth::{Session, chain_error, create_session, settle, unlock_device};
 use crate::chain::Chain;
@@ -79,7 +77,8 @@ pub(crate) fn check_relying_party() -> Result<(), Error> {
         tracing::error!("WEBAUTHN_ORIGIN must be an HTTPS origin, or http://localhost");
         return Err(Error::Config);
     }
-    if parsed.host_str() == Some(party.id.as_str()) {
+    // A relying party is a domain, never an IP address.
+    if parsed.domain() == Some(party.id.as_str()) {
         Ok(())
     } else {
         tracing::error!("WEBAUTHN_RP_ID must be the host of WEBAUTHN_ORIGIN");

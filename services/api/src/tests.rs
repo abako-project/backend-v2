@@ -945,13 +945,16 @@ async fn a_password_change_whose_answer_was_lost_is_settled_from_the_chain() -> 
 
 #[tokio::test]
 async fn records_that_are_not_devices_are_refused() -> TestResult {
-    // A password hash is not a device: no password unlocks it.
-    const HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA";
+    use argon2::{PasswordHasher, password_hash::SaltString};
+    // A hash of the password is not a device: not even the password unlocks it.
+    let hash = argon2::Argon2::default()
+        .hash_password(PASSWORD.as_bytes(), &SaltString::encode_b64(&[1; 16])?)?
+        .to_string();
     let internal = Server::start(internal(fake()?)).await?;
     let app = app(&internal).await?;
     register(&app, "bob").await?;
     sqlx::query("UPDATE principals SET password_hash = $1 WHERE username = 'bob'")
-        .bind(HASH)
+        .bind(&hash)
         .execute(&app.db)
         .await?;
     let login = auth::login(
@@ -965,7 +968,7 @@ async fn records_that_are_not_devices_are_refused() -> TestResult {
     assert!(matches!(login, Err(Error::Unauthorized)));
     // Nor does the API start with such an administrator.
     sqlx::query("UPDATE principals SET password_hash = $1 WHERE is_admin")
-        .bind(HASH)
+        .bind(&hash)
         .execute(&app.db)
         .await?;
     assert!(matches!(
@@ -2251,7 +2254,7 @@ async fn on_a_fork_a_passkey_logs_in_and_its_session_signs() -> TestResult {
     let response = client
         .post(url("/api/auth/passkeys/login/options"))
         .header(header::ORIGIN, ORIGIN)
-        .json(&serde_json::json!({"username": "alice"}))
+        .json(&serde_json::json!({"username": "ALICE"}))
         .send()
         .await?;
     assert_eq!(response.status(), StatusCode::OK);
