@@ -248,7 +248,7 @@ def prepare_single(base, admin_password):
             project_id, project_path, storage_path, milestone, task)
 
 
-def exercise(base, admin_password, _proxy):
+def exercise(base, admin_password, _api):
     (client, coordinator, worker, password, coordinator_account, worker_account,
      _project_id, project_path, storage_path, milestone, task) = prepare_single(base, admin_password)
     task_id = milestone["taskStorage"]["tasks"][0]["taskId"]
@@ -300,7 +300,7 @@ def exercise(base, admin_password, _proxy):
     client.request("GET", "/api/auth/session", expected=401)
 
 
-def exercise_dispute(base, admin_password, _proxy):
+def exercise_dispute(base, admin_password, _api):
     """Signed public flow: submit, reject, open, freeze, read and answer."""
     (client, coordinator, worker, _password, _coordinator_account, worker_account,
      project_id, project_path, _storage_path, milestone, _task) = prepare_single(base, admin_password)
@@ -359,7 +359,7 @@ def exercise_dispute(base, admin_password, _proxy):
     require(all(item["argumentType"] != "MESSAGE" for item in arguments["items"]), "private channel leaked")
     balances_after = [actor.request("GET", "/api/balance") for actor in (client, coordinator, worker)]
     require(balances_after == balances_before, "dispute opening or response moved funds")
-def exercise_multi_milestone(base, admin_password, _proxy):
+def exercise_multi_milestone(base, admin_password, _api):
     """Legacy-sized teams, with the approved all-skills and weekly-capacity rules."""
     admin = Client(base)
     admin.authenticate("/api/auth/login", {"username": "admin", "password": admin_password})
@@ -653,7 +653,7 @@ def exercise_catalog(admin, worker, outsider):
             "normalized duplicate created a second global skill")
 
 
-def exercise_auxiliary(base, admin_password, _proxy):
+def exercise_auxiliary(base, admin_password, _api):
     """Typed REST checks beyond the original project and dispute paths."""
     visitor = Client(base)
     profile = visitor.request("GET", "/api/platform")
@@ -687,7 +687,7 @@ def scan_secret_logs(logs):
                     f"{service} log disclosed {name}")
 
 
-def seed_development_actors(base, admin_password, _proxy):
+def seed_development_actors(base, admin_password, _api):
     """scripts/seed-dev-users.py, twice: the second run finds the actors and tops nothing up."""
     spec = importlib.util.spec_from_file_location("seed_dev_users", ROOT / "scripts/seed-dev-users.py")
     seeding = importlib.util.module_from_spec(spec)
@@ -699,11 +699,101 @@ def seed_development_actors(base, admin_password, _proxy):
             "a second seeding changed an actor's account or balance")
 
 
+def stop_the_provider_mid_command(base, admin_password, api):
+    """A command whose save fails stops the chain, the API exits, and its restart runs the command at most once."""
+    require(os.geteuid() != 0, "run as a user other than root: root writes to a read-only directory")
+    worker = Client(base)
+    password = secrets.token_urlsafe(24)
+    username = "restart" + secrets.token_hex(6)
+    worker.authenticate("/api/auth/register", {
+        "username": username, "password": password, "displayName": "Restart flow",
+    })
+    worker.command("POST", "/api/workers", {
+        "displayName": "Restart worker", "qualifications": {"roleIds": [3], "skillIds": [1]},
+        "calendar": {"defaultWeeklyMinutes": 600, "overrides": []},
+    })
+    name = "Restart skill " + secrets.token_hex(4)
+    key = "0x" + secrets.token_hex(16)
+    # The chain's data directory cannot be written: the command is submitted,
+    # its save fails, and the API exits.
+    api.chain.chmod(0o500)
+    try:
+        worker.request("POST", "/api/catalog/skill-requests", {"name": name, "roleIds": [3]}, 202,
+                       {"Idempotency-Key": key})
+        require(api.exited(60) not in (None, 0), "the API did not exit after an unsaved command")
+        require(api.logged(b"the provider stopped") and api.logged(b"the chain stopped"),
+                "the API exited for another reason than its chain's stop")
+    finally:
+        api.chain.chmod(0o700)
+    api.start()
+    # A restart ends every session: the command, sent again, is refused
+    # unless the worker logged in again first. Either way it ran at most once.
+    worker.authenticate("/api/auth/login", {"username": username, "password": password})
+    deadline = time.monotonic() + 120
+    while True:
+        operation = worker.request("GET", "/api/operations/" + key)
+        if operation["status"] in ("Finalized", "Rejected", "Expired"):
+            break
+        require(time.monotonic() < deadline, f"the command did not settle: {operation['status']}")
+        time.sleep(0.2)
+    mine = [item for item in worker.request("GET", "/api/catalog/skill-requests/me")
+            if item["name"] == name]
+    ran = operation["status"] == "Finalized"
+    require(len(mine) == (1 if ran else 0),
+            f"the command ran {len(mine)} times, and its operation is {operation['status']}")
+    # The account is not blocked: the next command runs.
+    worker.command("POST", "/api/catalog/skill-requests",
+                   {"name": "After restart " + secrets.token_hex(4), "roleIds": [3]})
+    print(f"  the command sent before the stop ended {operation['status']}"
+          f" ({operation.get('errorCode') or 'with its receipt'})")
+
+
+class Api:
+    """The API process of a scenario, which a scenario may stop and start again."""
+
+    def __init__(self, stack, binaries, environment, log, chain):
+        self.stack, self.binaries, self.environment, self.log = stack, binaries, environment, log
+        self.chain = chain
+        self.process = None
+
+    def start(self):
+        self.process = subprocess.Popen([str(self.binaries / "api")], cwd=ROOT, stdout=self.log,
+                                        stderr=self.log, env=self.environment)
+        self.stack.callback(stop_process, self.process)
+        self.base = f"http://{self.environment['BIND_ADDR']}"
+        probe = Client(self.base)
+        # The first start sets the contracts up and brings the fork's clock to today.
+        deadline = time.monotonic() + 600
+        while True:
+            require(self.process.poll() is None, "the API exited before becoming ready")
+            require(time.monotonic() < deadline, "the API was not ready within 600 seconds")
+            try:
+                probe.request("GET", "/ready", expected=(200, 204))
+                return
+            except (OSError, AssertionError):
+                time.sleep(0.5)
+
+    def logged(self, text):
+        """Whether the API's log, over all its starts, holds `text`."""
+        self.log.flush()
+        self.log.seek(0)
+        found = text in self.log.read()
+        self.log.seek(0, os.SEEK_END)
+        return found
+
+    def exited(self, seconds):
+        """The API's exit code, once it exits within `seconds`; None if it runs on."""
+        try:
+            return self.process.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            return None
+
+
 def run_on_fork(binaries, snapshot, scenario=exercise):
     """Run a scenario against one API process that runs the contracts on a Kreivo fork.
 
-    A scenario takes the API's base URL, the administrator's password and a
-    third argument it ignores.
+    A scenario takes the API's base URL, the administrator's password and the
+    API process, which it may stop and start again.
     """
     with ExitStack() as stack:
         directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="digesta-e2e-fork-")))
@@ -715,12 +805,12 @@ def run_on_fork(binaries, snapshot, scenario=exercise):
         logs = []
         log = stack.enter_context(tempfile.TemporaryFile())
         logs.append(("api", log))
-        port = available_port()
-        process = subprocess.Popen([str(binaries / "api")], cwd=ROOT, stdout=log, stderr=log, env={
-            **os.environ, "BIND_ADDR": f"127.0.0.1:{port}",
+        chain = directory / "chain"
+        api = Api(stack, binaries, {
+            **os.environ, "BIND_ADDR": f"127.0.0.1:{available_port()}",
             "ADAPTER_DATABASE_URL": temporary_postgres(stack, directory),
             "KREIVO_URL": f"fork:{snapshot}",
-            "KREIVO_DATA_DIR": str(directory / "chain"),
+            "KREIVO_DATA_DIR": str(chain),
             "KREIVO_CONTRACTS_DIR": str(ROOT / "bundles"),
             "DERIVATION_SECRET_FILE": str(directory / "derivation-secret"),
             "ALLOWED_ORIGINS": ",".join(ORIGINS), "COOKIE_SECURE": "false",
@@ -728,20 +818,9 @@ def run_on_fork(binaries, snapshot, scenario=exercise):
             "BOOTSTRAP_ADMIN_USERNAME": "admin",
             "BOOTSTRAP_ADMIN_PASSWORD_FILE": str(directory / "bootstrap-admin-password"),
             "OPENAPI_PATH": str(ROOT / "contracts/openapi.json"),
-        })
-        stack.callback(stop_process, process)
-        adapter = Client(f"http://127.0.0.1:{port}")
-        # The first start sets the contracts up and brings the fork's clock to today.
-        deadline = time.monotonic() + 600
-        while True:
-            require(process.poll() is None, "the API exited before becoming ready")
-            require(time.monotonic() < deadline, "the API was not ready within 600 seconds")
-            try:
-                adapter.request("GET", "/ready", expected=(200, 204))
-                break
-            except (OSError, AssertionError):
-                time.sleep(0.5)
-        scenario(adapter.base, admin_password, None)
+        }, log, chain)
+        api.start()
+        scenario(api.base, admin_password, api)
         scan_secret_logs(logs)
         print(f"PASS fork {scenario.__name__}: REST lifecycle on a Kreivo fork")
 
@@ -754,5 +833,5 @@ if __name__ == "__main__":
                         help="the snapshot of Kreivo the API forks")
     arguments = parser.parse_args()
     for scenario in (exercise, exercise_multi_milestone, exercise_dispute, exercise_auxiliary,
-                     seed_development_actors):
+                     seed_development_actors, stop_the_provider_mid_command):
         run_on_fork(arguments.binaries.resolve(), arguments.kreivo_snapshot.resolve(), scenario)
