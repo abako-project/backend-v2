@@ -1,99 +1,85 @@
 # Local development deployment
 
-This Compose stack implements REST-007/008 and ADR-0001. It is a local POC, not a production deployment. Nginx publishes only `127.0.0.1:8088`: `/api/` goes to the adapter and `/` to an independently built frontend. Custody and the mock have no published ports. There is no Docker socket mount or automatic proxy discovery.
+This Compose stack is a local POC, not a production deployment. Nginx publishes only `127.0.0.1:8088`: `/api/` goes to the API and `/` to an independently built frontend. The API runs the contracts on a fork of Kreivo in its own process and keeps its data in PostgreSQL. There is no Docker socket mount or automatic proxy discovery.
 
 ## Start
 
-For an existing environment, first read the [Digesta rename notes](../docs/project/digesta-rename.md) to retain its database, volume and secrets.
+An existing environment keeps its database, data directory and secrets together; see [environment compatibility](../docs/project/digesta-rename.md).
 
-Run from the workspace root on Linux with Docker Compose 2.24.4 or newer and a running Docker daemon accessible to your user. Host Rust 1.96.1 is used to generate development secrets. Container builds install their own toolchain and wasm-bindgen-cli 0.2.128.
+Run from the workspace root on Linux with Docker Compose 2.24.4 or newer and a running Docker daemon accessible to your user. Container builds install their own toolchain and wasm-bindgen-cli 0.2.128. Getting the snapshot also needs `gh`, Python 3 and Rust 1.96.1 on the host.
 
-```sh
-export LOCAL_UID="$(id -u)"
-export LOCAL_GID="$(id -g)"
-export DIGESTA_LOCAL_DIR="$(mktemp -d /tmp/digesta-local.XXXXXX)"
-install -d -m 700 "$DIGESTA_LOCAL_DIR/secrets" \
-  "$DIGESTA_LOCAL_DIR/data/custody" "$DIGESTA_LOCAL_DIR/data/contracts"
-cargo run --locked -p wallet -- init-dev-secrets "$DIGESTA_LOCAL_DIR/secrets"
-docker compose -f infra/compose.yaml config --quiet
-docker compose -f infra/compose.yaml up --build -d --wait
-```
-
-The generator creates fresh mode-0600 `master-key.hex`, `root-seed.hex`, `root-account.hex`, `service-token`, and `bootstrap-admin-password` files without printing their contents. Keep the directory and its environment variables for later commands. Never place these files in this repository or in a Docker build context. Do not run the backend as root: `LOCAL_UID` and `LOCAL_GID` must identify the owner of these private files and database directories. For a container-only host, first build the wallet image, then run its `init-dev-secrets /secrets` command with the same UID/GID and the secrets directory bind-mounted there.
-
-Open <http://localhost:8088>. The initial administrator username is `admin`; its generated password is in the private `bootstrap-admin-password` file. Enter it locally into the login form; do not paste it into logs, issues, or chat. No seed or private wallet key is available to browsers.
-
-The two Docker networks are `edge` (gateway, frontend, adapter) and `backend`
-(adapter, PostgreSQL, wallet, mock). The latter is internal; PostgreSQL has no
-published host port. Adapter-owned credentials, sessions, profiles, operations
-and notifications use the `adapter-postgres-data` named volume. Custody and mock
-retain their separate SQLite directories. Backend processes see only required
-secret files and storage, run without root privileges and use read-only root
-filesystems where the image supports them.
-
-PostgreSQL's named volume and the custody/mock SQLite files survive ordinary
-container restarts. To start a fresh mock environment, use a new private
-directory and a coherent new secret/state set **and** a fresh Compose project
-name or PostgreSQL volume. Do not reset only provider state while retaining
-adapter operations; do not delete active data while services run.
-`docker compose down` stops the stack without deleting the named volume or
-bind-mounted files. Development SQLite data from an older adapter is not
-automatically imported into PostgreSQL.
-
-The Compose defaults use local-only PostgreSQL credentials. Set
-`ADAPTER_DATABASE_URL` for any external database. If you override
-`ADAPTER_POSTGRES_PASSWORD` for Compose PostgreSQL, also set
-`ADAPTER_DATABASE_URL` with that same password; the adapter's default URL
-retains the local-only default. Use a secure, private connection string outside
-this local setup.
-
-The example uses `/tmp`, which the operating system may clear between host reboots.
-Save the value of `DIGESTA_LOCAL_DIR` and export it again, along with your UID/GID, to
-resume the same environment. Use a private directory outside the repository on a
-persistent filesystem if you need longer-lived local data. Never rerun secret
-generation over an existing environment. This deployment uses the current file-backed
-custody key, not an HSM or the discussed envelope-encryption/rotation design.
-
-## On a fork of Kreivo
-
-Part of [moving the backend to Kreivo](https://github.com/abako-project/backend-v2/issues/46), in progress.
-`compose.kreivo.yaml` is the same gateway, frontend and PostgreSQL with one
-backend process: the API runs the contracts on a fork of Kreivo and needs
-neither the wallet nor the provider. It has its own Compose project name and
-database volume, since its data is not the other stack's.
-
-It needs a snapshot of Kreivo, about 25 MB, made with the `fork_snapshot`
-example of [sube](https://github.com/virto-network/virto-sdk/tree/main/crates/sube),
-and two secrets:
+The API needs a snapshot of Kreivo, about 25 MB. Download the pinned one
+([verification](../ci/README.md#on-a-fork-of-kreivo) names its release) and,
+shortly before the first start, bring its clock to today with the `catch_up`
+example of `kreivo`. It also needs two secrets:
 
 ```sh
 export LOCAL_UID="$(id -u)" LOCAL_GID="$(id -g)"
-export DIGESTA_LOCAL_DIR="$(mktemp -d /tmp/digesta-kreivo.XXXXXX)"
-export KREIVO_SNAPSHOT=/path/to/kreivo.snap
+export DIGESTA_LOCAL_DIR="$(mktemp -d /tmp/digesta-local.XXXXXX)"
+gh release download kreivo-snapshot-41144847 --pattern kreivo-41144847.snap --dir "$DIGESTA_LOCAL_DIR"
+cargo run -p kreivo --all-features --release --locked --example catch_up -- \
+  "$DIGESTA_LOCAL_DIR/kreivo-41144847.snap" "$DIGESTA_LOCAL_DIR/kreivo.snap"
+export KREIVO_SNAPSHOT="$DIGESTA_LOCAL_DIR/kreivo.snap"
 install -d -m 700 "$DIGESTA_LOCAL_DIR/secrets" "$DIGESTA_LOCAL_DIR/data/chain"
 (umask 077
  python3 -c 'import secrets; print(secrets.token_urlsafe(24))' > "$DIGESTA_LOCAL_DIR/secrets/bootstrap-admin-password"
  python3 -c 'import secrets; print(secrets.token_hex(32))' > "$DIGESTA_LOCAL_DIR/secrets/derivation-secret")
-docker compose -f infra/compose.kreivo.yaml config --quiet
-docker compose -f infra/compose.kreivo.yaml up --build -d --wait
+docker compose -f infra/compose.yaml config --quiet
+docker compose -f infra/compose.yaml up --build -d --wait
 ```
 
-The first start takes a minute or more: the API sets the contracts up and
-brings the fork's clock from the day of the snapshot to today. Later starts
-resume the fork saved under `data/chain`.
+Keep the directory and its environment variables for later commands. Never place these files in this repository or in a Docker build context. Do not run the backend as root: `LOCAL_UID` and `LOCAL_GID` must identify the owner of these private files and of `data/chain`.
+
+Each start brings the fork's clock to today, at 16 to 24 seconds per day it
+is behind; `catch_up` prints how long it took. The first start forks
+`KREIVO_SNAPSHOT` and sets the contracts up; later starts resume the fork
+saved under `data/chain` and catch up only since its last save. A start must
+finish within the API's health check start period, 600 seconds, or Compose
+reports the API unhealthy: make a new caught-up copy when the one you have
+is more than about three weeks behind. The fork is saved after commands,
+account transactions and the end of sessions, so one that was stopped, or
+running with nothing saved, for weeks catches up as long. The snapshot file must stay at `KREIVO_SNAPSHOT` for the container
+to start, even when the API resumes from `data/chain`.
+
+Open <http://localhost:8088>. The initial administrator username is `admin`; its password is in the private `bootstrap-admin-password` file. Enter it locally into the login form; do not paste it into logs, issues, or chat. No private key is available to browsers.
+
+The two Docker networks are `edge` (gateway, frontend, API) and `backend`
+(API, PostgreSQL). The latter is internal; PostgreSQL has no published host
+port. Credentials, sessions, profiles, operations and notifications use the
+`adapter-postgres-data` named volume. Backend processes see only required
+secret files and storage, run without root privileges and use read-only root
+filesystems where the image supports them.
 
 - **Keep the three together.** The PostgreSQL volume, `data/chain` and the
   derivation secret describe one marketplace. Losing the secret locks every
   account; resetting one of the stores without the others leaves an API that
   refuses to start or accounts that cannot log in. `KREIVO_COMMUNITY` belongs
   to them too: `data/chain` starts again only with the value it was first
-  started with.
+  started with. The Compose project is `digesta-kreivo-local`, with its own
+  PostgreSQL volume. For a fresh environment, use a new private directory
+  **and** remove that volume or choose another project name with `-p`.
 - **Sessions last 15 minutes** and end when the API restarts.
 - **A passkey belongs to one host.** Set `WEBAUTHN_RP_ID` to the host of the
   page that uses passkeys and `WEBAUTHN_ORIGIN` to its origin. The API does
   not start if the two disagree.
 - **This stack always has a community.** `KREIVO_COMMUNITY` is 4242 unless
   set to another ID; the API alone runs without one when it is unset.
+
+`docker compose down` stops the stack without deleting the named volume or
+bind-mounted files. Do not delete active data while the stack runs.
+
+The Compose defaults use local-only PostgreSQL credentials. Set
+`ADAPTER_DATABASE_URL` for any external database. If you override
+`ADAPTER_POSTGRES_PASSWORD` for Compose PostgreSQL, also set
+`ADAPTER_DATABASE_URL` with that same password; the API's default URL
+retains the local-only default. Use a secure, private connection string outside
+this local setup.
+
+The example uses `/tmp`, which the operating system may clear between host reboots.
+Save the value of `DIGESTA_LOCAL_DIR` and export it again, along with your UID/GID
+and `KREIVO_SNAPSHOT`, to resume the same environment. Use a private directory
+outside the repository on a persistent filesystem if you need longer-lived local
+data. Never generate new secrets over an existing environment.
 
 ## Another frontend
 
@@ -107,7 +93,7 @@ docker compose -f infra/compose.yaml -f infra/compose.external-frontend.yaml \
   up -d --no-build frontend
 ```
 
-The replacement inherits the read-only filesystem, non-root user, and temporary-directory contract; build it accordingly, or adapt the override to its documented runtime requirements. The gateway resolves the frontend service through Docker DNS, so recreating that service requires no backend rebuild. The replacement must serve its own SPA/static content on `/` and use the documented API, not custody/provider endpoints.
+The replacement inherits the read-only filesystem, non-root user, and temporary-directory contract; build it accordingly, or adapt the override to its documented runtime requirements. The gateway resolves the frontend service through Docker DNS, so recreating that service requires no backend rebuild. The replacement must serve its own SPA/static content on `/` and use the documented API.
 
 For a separately hosted development frontend, add its **exact** origin to `ALLOWED_ORIGINS` and recreate the adapter:
 
@@ -122,14 +108,14 @@ Use credentialed browser requests and the session-bound CSRF token. Do not use w
 
 ```sh
 # Backend-only builds do not install browser tooling or compile browser WASM.
-docker compose -f infra/compose.yaml build api wallet contract-provider
+docker compose -f infra/compose.yaml build api
 docker compose -f infra/compose.yaml build frontend
 docker compose -f infra/compose.yaml exec gateway nginx -t
 docker compose -f infra/compose.yaml ps
 python3 infra/verify.py
 ```
 
-`verify.py` checks the rendered Compose security boundaries and both actual Nginx configurations, then performs an HTTP routing/SSE-format smoke against a disposable test upstream. It requires Docker and Python 3; it reads no application secrets and starts no application services. Add `--config-only` to check Compose without accessing the Docker daemon. The root integration suite separately verifies signed business calls, authentication and incremental notification replay. Health checks use service-local `/health` endpoints; the gateway blocks `/health`, `/ready`, and `/internal` rather than exposing them publicly. SSE uses HTTP/1.1, no proxy buffering/cache, and a one-hour read timeout; the adapter must send heartbeats within that interval. Access logs omit query strings and request bodies.
+`verify.py` checks the rendered Compose security boundaries and both actual Nginx configurations, then performs an HTTP routing/SSE-format smoke against a disposable test upstream. It requires Docker and Python 3; it reads no application secrets and starts no application services. Add `--config-only` to check Compose without accessing the Docker daemon. The end-to-end scenarios (`scripts/poc-e2e.py`) separately verify business calls, authentication and incremental notification replay. Health checks use service-local `/health` endpoints; the gateway blocks `/health`, `/ready`, and `/internal` rather than exposing them publicly. SSE uses HTTP/1.1, no proxy buffering/cache, and a one-hour read timeout; the adapter must send heartbeats within that interval. Access logs omit query strings and request bodies.
 
 The image versions are fixed local-development tags, not release digests. A production release requires digest pinning, current image vulnerability/SBOM evidence, TLS, hardened secret management and the corresponding deployment approval. Backend build/runtime images are both Debian Bookworm (glibc); do not export these binaries into Alpine/musl runtimes.
 

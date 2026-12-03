@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Removed the wallet and contract-provider services, their images
+  (`digesta-wallet`, `digesta-contract-provider`), their Compose services and
+  secrets, and the provider's dependency policy. Compose, the preview and CI
+  run only the API on a fork of Kreivo with PostgreSQL; deployments set
+  `KREIVO_URL`. Without it the API still starts a mode that expects the
+  removed services and their token, to be removed next. Their data is not
+  carried over: start with fresh PostgreSQL, data directory and secrets. The contract bundles are in
+  `bundles/`; `scripts/poc-e2e.py` requires `--kreivo-snapshot`.
+- Continuous integration checks licences, sources and advisories with
+  `cargo deny` and `cargo audit` (`scripts/verify.sh dependencies`).
 - Continuous integration runs the checks of the API on a fork of Kreivo
   (`scripts/verify.sh fork`), on a snapshot attached to a release.
 - Added a mode in which the API runs the contracts on an in-process fork of
@@ -9,7 +19,7 @@
   `KREIVO_URL`; see `services/api/README.md` and `infra/README.md`. Users are
   pallet-pass accounts, a password is the account's device and a passkey a
   restricted one, and the API keeps only session keys. The public API is the
-  same. The default is unchanged.
+  same.
 - `contracts/openapi.json` lists the 409, 429, 500 and 503 answers the
   passkey routes can give. No request or response body changes.
 - On a fork, `KREIVO_COMMUNITY` sets up a community with a usage subscription

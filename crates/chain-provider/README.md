@@ -1,27 +1,24 @@
 # chain-provider
 
-The contract provider's private interface, served from a fork of Kreivo. It is
-part of [moving the backend to Kreivo](https://github.com/abako-project/backend-v2/issues/46).
+The Dao and Project contracts on a fork of Kreivo, in the API's process. It
+is part of [moving the backend to Kreivo](https://github.com/abako-project/backend-v2/issues/46).
 
-The API talks to two private services: the wallet, for accounts and signatures,
-and the contract provider, for everything about the Dao and Project contracts.
-With `KREIVO_URL` set, the API opens this crate instead and answers its calls
-to the provider, and its requests for signatures, from it, in its own process.
-The API's business call sites and its operation pipeline are the same in both
-modes. Identity is not: registration, login, password changes and passkeys
-call `Provider` directly.
+The API's business call sites and its operation pipeline talk to a provider
+interface, for everything about the contracts, and a wallet interface, for
+signatures. This crate serves both from the fork. Identity calls `Provider`
+directly: registration, login, password changes and passkeys.
 
 ## What it does
 
 - **First start.** It forks a snapshot of Kreivo, brings the fork's clock to
-  today, and sets up what the embedded provider sets up: the Dao with its
-  catalog, the Project code, the payment asset and the Dao's accounting. The
+  today, and sets up the Dao with its catalog, the Project code, the payment
+  asset and the Dao's accounting. The
   operator's pass account is registered, funded and then deploys the Dao, which
   makes it the Dao's operator.
 - **Commands.** A command is routed to its contract message, dry-run, and, if
   the contracts accept it, submitted in a transaction signed by the session key
-  of the account it comes from. Its receipt and its event are recorded as the
-  provider records them. A command the contracts refuse gets a failed receipt
+  of the account it comes from. Its receipt and its event are recorded in
+  `state.json`, in the shape of the provider interface. A command the contracts refuse gets a failed receipt
   and is not submitted.
 - **Reads.** The snapshot and the other reads are decoded from the contracts
   on the fork's head, on the chain thread, so each read sees one state.
@@ -60,12 +57,9 @@ call `Provider` directly.
   sessions, devices) run or wait at once; one more is refused with
   `capacity_exceeded`. Commands are bounded by the 64 requests the interface
   takes at once.
-- **The wallet's endpoints.** A signing request succeeds, with a placeholder,
+- **The wallet interface.** A signing request succeeds, with a placeholder,
   exactly when the account has a live session, and is rejected otherwise. The
   system wallet is the operator's account.
-
-The command routing, the fact decoding and the shell that keeps nonces,
-receipts and events are copies of those in `services/contract-provider`.
 
 ## What it keeps
 

@@ -1,11 +1,11 @@
 # Marketplace happy path
 
-This guide describes the implemented mock-backed flow. Both the external frontend
-and Leptos call the same REST/JSON API. The adapter authenticates users, queues
-operations and asks custody to sign; the mock provider executes the signed
-business command and owns contractual state. The adapter stores descriptive data
-and task text/progress. No browser calls custody or the
-provider directly. The [OpenAPI contract](../contracts/openapi.json) is the
+This guide describes the implemented flow on a fork of Kreivo. Both the
+external frontend and Leptos call the same REST/JSON API. The API authenticates
+users, queues operations and submits them, signed with the user's session key,
+to the contracts on the fork, which own contractual state. The API stores
+descriptive data and task text/progress. No browser calls the contracts
+directly. The [OpenAPI contract](../contracts/openapi.json) is the
 field-level source of truth and is also served at `GET /api/openapi.json`.
 
 ## Conceptual flow
@@ -67,8 +67,8 @@ alternative path is tested separately from the successful settlement path.
 Use the same API origin for either frontend, for example
 `http://localhost:8088` in the local Compose setup. The adapter uses PostgreSQL
 for credentials, sessions, descriptive profiles, transport operations and
-notifications and task content; the mock owns contractual state, task IDs and
-assignees in SQLite or memory.
+notifications and task content; the contracts on the fork own contractual
+state, task IDs and assignees.
 JSON names are camelCase,
 enum values PascalCase, money exact decimal strings, and times Unix seconds.
 Calendar windows use `{"isoYear":2026,"week":40}`; choose a future valid ISO
@@ -250,17 +250,17 @@ No API exists to resolve or unlock the case.
 ## Run the executable flow
 
 ```sh
-cargo build -p api -p wallet --all-features --locked
-cargo build --manifest-path services/contract-provider/Cargo.toml --locked
-python3 scripts/poc-e2e.py
+cargo build -p api --release --locked
+python3 scripts/poc-e2e.py --binaries target/release --kreivo-snapshot /path/to/kreivo.snap
 ```
 
-The script requires PostgreSQL's `initdb`, `pg_ctl` and `psql` commands. It
-starts a disposable PostgreSQL instance and local services, then runs the single-milestone
-happy path, the four-milestone 5/3/4/2 path, the dispute branch and auxiliary
-profile/Bramp/catalog checks against the contract provider. It also
-scans bounded service logs for generated secret markers. It is a signed backend E2E, not a browser E2E or a
-real-chain test.
+The script requires PostgreSQL's `initdb`, `pg_ctl` and `psql` commands and a
+snapshot of Kreivo (see [verification](../ci/README.md#on-a-fork-of-kreivo)). It
+starts a disposable PostgreSQL instance and the API on a fork, then runs the
+single-milestone happy path, the four-milestone 5/3/4/2 path, the dispute
+branch and auxiliary profile/Bramp/catalog checks. It also scans the API's log
+for generated secret markers. It is a backend E2E, not a browser E2E or a
+live-chain test.
 
 ### Project creation date
 
@@ -273,7 +273,7 @@ projects newest first and leave undated records last.
 ## Explicit pending decisions — 2026-10-10
 
 - Per-milestone “Specific date” has no independent date/calendar in legacy. Keep the
-  global proposal calendar; the mock stores it independently of operative milestone
+  global proposal calendar; the contracts store it independently of operative milestone
   ISO-week windows. A future per-milestone date needs its own model, persistence and
   agreed scheduling effect. It must not silently inherit the global date.
 - The client and each worker vote independently about the coordinator, with equal

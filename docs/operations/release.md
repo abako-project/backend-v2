@@ -2,14 +2,14 @@
 
 This repository is a local POC. Its integrated commits and test handoffs are development evidence, not production releases. Published images are a delivery convenience; they do not make the backend production-ready.
 
-Before marking a feature complete, run its acceptance checks and applicable [verification commands](../../ci/README.md) and record the command results against the tested revision. POC-07 and TASK-005 have independent handoffs for local mock-backed POC acceptance; custody recovery and dependency-policy gaps still bar production claims.
+Before marking a feature complete, run its acceptance checks and applicable [verification commands](../../ci/README.md) and record the command results against the tested revision. POC-07 and TASK-005 have independent handoffs for local mock-backed POC acceptance; recovery and dependency-policy gaps still bar production claims.
 
 ## Container images
 
 Pushing a tag that matches `v*.*.*` runs `.github/workflows/release.yml`:
 
-1. **verify** calls the shared Verify workflow, requiring the tagged commit to belong to `master`. It runs `bash scripts/verify.sh app`, including disposable PostgreSQL tests, contract-provider E2E and the frontend WASM check, with Rust 1.96.1, the compiler used by `infra/backend.Dockerfile`. Its `fork` job runs `bash scripts/verify.sh fork` on the pinned snapshot of Kreivo, so the release that holds the snapshot must exist. The same checks run on PRs and pushes to `master`. Its `dependencies` job, `cargo deny` and `cargo audit` on the root workspace, and the exact-lock SDK dependency policy also run and must pass before publication.
-2. **publish** builds the `api`, `wallet` and `contract-provider` targets of `infra/backend.Dockerfile` and pushes them to GHCR. It runs only if verify passes.
+1. **verify** calls the shared Verify workflow, requiring the tagged commit to belong to `master`. It runs `bash scripts/verify.sh app`, including disposable PostgreSQL tests and the frontend WASM check, with Rust 1.96.1, the compiler used by `infra/backend.Dockerfile`. Its `fork` job runs `bash scripts/verify.sh fork`, including the end-to-end scenarios, on the pinned snapshot of Kreivo, so the release that holds the snapshot must exist. Its `dependencies` job runs `cargo deny` and `cargo audit` on the workspace. The same checks run on PRs and pushes to `master`.
+2. **publish** builds the `api` target of `infra/backend.Dockerfile` and pushes it to GHCR. It runs only if verify passes.
 
 The registry namespace is the lowercase GitHub repository owner, derived at
 runtime. In the image references below, replace `<repository-owner>` with that
@@ -24,8 +24,6 @@ git push origin v0.2.0
 | Image | Source target |
 |---|---|
 | `ghcr.io/<repository-owner>/digesta-api` | `api` |
-| `ghcr.io/<repository-owner>/digesta-wallet` | `wallet` |
-| `ghcr.io/<repository-owner>/digesta-contract-provider` | `contract-provider` |
 
 Each release gets these tags. `v1.4.2` is shown as an example:
 
@@ -46,19 +44,19 @@ The workflow pushes with the job's `GITHUB_TOKEN`, so no repository secret is ne
 
 ### Podman auto-update
 
-Published images carry the label `io.containers.autoupdate=registry`. Podman copies image labels onto the containers it creates, so a container started from one of these images opts in to auto-update. `podman auto-update` then pulls the container's tag again and restarts the systemd unit when the registry digest changes. Two conditions apply:
+Published images carry the label `io.containers.autoupdate=registry`. Podman copies image labels onto the containers it creates, so a container started from the image opts in to auto-update. `podman auto-update` then pulls the container's tag again and restarts the systemd unit when the registry digest changes. Two conditions apply:
 
 - The container must run under a systemd unit, for example a Quadlet `.container` file.
 - `Image=` must be a fully qualified reference that names a moving tag. A container pinned to `1.4.2` never changes.
 
-A minimal Quadlet unit, for example `~/.config/containers/systemd/digesta-wallet.container`:
+A minimal Quadlet unit, for example `~/.config/containers/systemd/digesta-api.container`:
 
 ```ini
 [Container]
-Image=ghcr.io/<repository-owner>/digesta-wallet:0.2
+Image=ghcr.io/<repository-owner>/digesta-api:0.2
 # Optional: the image label already opts in. Set AutoUpdate= here to make it explicit or to override it.
 AutoUpdate=registry
-# Environment, secrets, volumes and networks: mirror the wallet service in infra/compose.yaml.
+# Environment, secrets, volumes and networks: mirror the api service in infra/compose.yaml.
 
 [Install]
 WantedBy=default.target
@@ -66,7 +64,7 @@ WantedBy=default.target
 
 ```sh
 systemctl --user daemon-reload
-systemctl --user start digesta-wallet.service
+systemctl --user start digesta-api.service
 systemctl --user enable --now podman-auto-update.timer
 podman auto-update --dry-run
 ```

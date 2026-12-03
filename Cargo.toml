@@ -5,7 +5,6 @@ members = [
   "crates/protocol",
   "crates/kreivo",
   "crates/chain-provider",
-  "services/wallet",
   "services/api",
   "apps/example-web",
 ]
@@ -44,9 +43,7 @@ serde_cbor_2 = "0.13.0"
 base64 = "0.22.1"
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 rand = "0.10.3"
-subxt-signer = { version = "0.51.1", default-features = false, features = ["sr25519", "std"] }
 parity-scale-codec = { version = "3.7.5", features = ["derive"] }
-chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 zeroize = { version = "1.9.0", features = ["derive"] }
 argon2 = { version = "0.5.3", default-features = false, features = ["std", "zeroize"] }
 sha2 = "0.10.9"

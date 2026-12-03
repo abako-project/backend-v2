@@ -28,9 +28,9 @@ changes belong in the stated scope of the change.
 
 ## Preserve the application boundaries
 
-The adapter, signing wallet and mock provider have separate ownership. Frontends
-consume the public API without depending on backend implementation crates. Read
-[data ownership](docs/architecture.md) and the
+The API owns identity, content and notifications in PostgreSQL; the contracts
+on the fork of Kreivo own business truth. Frontends consume the public API
+without depending on backend implementation crates. Read [data ownership](docs/architecture.md) and the
 [accepted architecture decision](docs/architecture/adr/0001-rest-and-independent-frontends.md)
 before changing these boundaries.
 

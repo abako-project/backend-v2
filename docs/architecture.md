@@ -1,39 +1,41 @@
 # Architecture
 
-The adapter, wallet and provider are separate processes with separate stores.
-Frontends use the public REST/JSON and SSE API. Contract instances are objects
-inside one provider runtime, not independently deployed backend services.
+The backend is one process, the API, with PostgreSQL. It runs the Dao and
+Project contracts on an in-process fork of Kreivo and saves the fork beside its
+database. Frontends use the public REST/JSON and SSE API.
 
 | Owner | Authoritative data | Storage |
 |---|---|---|
-| Adapter | Identity/sessions, profiles, immutable content, catalog names/uniqueness, task text/progress, accepted dispute snapshots, operations and notifications | PostgreSQL |
-| Wallet | Principal/wallet binding, encrypted seeds, signing jobs and audit | SQLite |
-| Provider | Catalog IDs/qualification facts, calendars, commercial terms, task IDs/allocator/assignees, lifecycle, exact funds, reputation, nonces, receipts and core events | Embedded runtime checkpoint in its own SQLite |
+| Adapter (API) | Identity/sessions, profiles, immutable content, catalog names/uniqueness, task text/progress, accepted dispute snapshots, operations and notifications | PostgreSQL |
+| Contracts on the fork | Pass accounts and their devices, catalog IDs/qualification facts, calendars, commercial terms, task IDs/allocator/assignees, lifecycle, exact funds and reputation | The fork's state, saved in the data directory |
+| Chain provider | Nonces, receipts and core events of commands, the Dao's address, open sessions (not their keys) | `state.json` in the same data directory |
 | Frontend | Presentation and local UI state | No authoritative business store |
 
-Services use each other's authenticated HTTP interfaces, never another service's
-database rows. Public DTOs live in `crates/protocol`; storage models
-remain private. There are no cross-service database foreign keys. The accepted
+The adapter reaches the contracts through the provider interface of
+[chain-provider](../crates/chain-provider/README.md), in its own process. Public
+DTOs live in `crates/protocol`; storage models remain private. The accepted
 [architecture decision](architecture/adr/0001-rest-and-independent-frontends.md)
 records the REST/frontend boundary.
 
 ## Execution
 
-The [contract provider](../services/contract-provider/README.md) runs Dao and
-Project WASM in one runtime. Its transport shell handles generation, signatures,
-nonces, idempotency, receipts and event cursors. Browser-safe values and wire messages live
-in `protocol`; server-side execution stays separate. Wallet owns keys; provider never signs.
+[chain-provider](../crates/chain-provider/README.md) routes each command to
+its contract message, dry-runs it and, if the contracts accept it, submits it in
+a Kreivo transaction signed with the account's session key. It records nonces,
+receipts and events and saves the fork after every command. Browser-safe values
+and wire messages live in `protocol`; chain access goes through `crates/kreivo`
+on one thread behind a bounded queue.
 
 For a core mutation, the adapter records the original request and immutable
-content, obtains its signature, submits the exact call and reconciles its receipt.
-Work is ordered per wallet. An uncertain outcome retains its original intent and
-blocks conflicting work. Retrying cannot invent a replacement operation.
-Provider state, receipts and events commit atomically; captured time and entropy
-are retained for exact replay. Generation prevents retargeting old signed calls.
+content, submits the call and reconciles its receipt. Work is ordered per
+account. An uncertain outcome retains its original intent and blocks
+conflicting work. Retrying cannot invent a replacement operation; the
+[limits](../crates/chain-provider/README.md#limits) of a submission whose
+outcome is unknown apply.
 
-The provider checkpoints complete runtime and child-trie state.
 Contracts use ordinary ink fields and keyed collections; Project history scans
-still have finite gas/memory costs. No node or block production runs locally.
+still have finite gas/memory costs. The fork produces a block per transaction;
+no node runs.
 
 ## Content and tasks
 
@@ -85,8 +87,8 @@ There is no broker, webhook consumer or separate ingestion service.
 
 ## Recovery
 
-Backups preserve matching API, wallet and provider state plus the original
-secrets. Provider state alone omits API-owned content. Stop admission and reconcile
+Backups preserve PostgreSQL and the fork's data directory together, plus the
+derivation secret. The fork's state alone omits API-owned content. Stop admission and reconcile
 uncertain operations before backup or replacement. The development installation
 uses clean data; no historical import or rollback converter is shipped. Existing
 incompatible stores fail startup rather than being silently reset. See
@@ -103,12 +105,12 @@ assets are separate future concerns, and neither is assumed to be the native tok
 Bloque stays available as one future on/off-ramp provider. It is not yet wired into
 the account top-up API.
 
-## Signing direction
+## Signing
 
-Custodial signing remains a temporary development service. Keeping it separate
-currently prevents the API process from owning seed decryption keys. The intended
-replacement is user-held passkeys authorizing scoped, short-lived session keys,
-with the API relaying signed operations rather than holding user keys. This requires
-a separate authentication change covering account binding, permitted calls, expiry,
-revocation and recovery against the deployed Kreivo runtime. Current browser login
-passkeys authenticate API sessions; they do not replace custodial transaction signing.
+A user is a pallet-pass account. A password is the account's device: the API
+derives its key from the password, a salt per user and the derivation secret
+when a request carries it, and stores no seed. A passkey is a second device,
+limited to contract calls and opening sessions. Either opens a session whose
+key, limited to `Contracts.call`, the API keeps in memory for 15 minutes and
+signs the user's commands with. The administrator's pass account is the Dao's
+operator. A browser-held session key is the target for live Kreivo.

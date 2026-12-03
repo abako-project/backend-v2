@@ -35,12 +35,8 @@ exceptions = [
   { allow = ["GPL-3.0-or-later"], crate = "sube-fork" },
   { allow = ["GPL-3.0-or-later WITH Classpath-exception-2.0"], crate = "smoldot" },
   # Public-domain and Boost licences of single crates: smoldot's
-  # constant_time_eq, the wallet's bip39 crates (through subxt-signer), and
-  # leptos' in apps/example-web.
+  # constant_time_eq, and leptos' in apps/example-web.
   { allow = ["CC0-1.0"], crate = "constant_time_eq@0.1.5" },
-  { allow = ["CC0-1.0"], crate = "bip39" },
-  { allow = ["CC0-1.0"], crate = "bitcoin_hashes" },
-  { allow = ["CC0-1.0"], crate = "hex-conservative" },
   { allow = ["CC0-1.0"], crate = "base16" },
   { allow = ["BSL-1.0"], crate = "xxhash-rust" },
 ]

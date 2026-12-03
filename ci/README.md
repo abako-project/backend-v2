@@ -19,27 +19,14 @@ bash scripts/verify.sh app
   directory is needed.
 
 Application verification runs formatting, workspace check, strict Clippy,
-workspace tests, doctests, workspace build, frontend WASM check, the contract
-provider functional gate and real-service E2E against SQLite persistence.
-It uses Cargo's built-in test runner; Nextest is not a prerequisite.
+workspace tests, doctests, workspace build and the frontend WASM check. It uses
+Cargo's built-in test runner; Nextest is not a prerequisite.
 
 `scripts/test_postgres.py` starts disposable PostgreSQL for workspace tests and
 stops it after the command. An explicit `TEST_ADAPTER_DATABASE_URL` can select an
-existing **test** database instead; tests create isolated schemas there. E2E
-always starts its own disposable PostgreSQL and real services. Both helpers
-remove their temporary data and require local socket access. `CARGO_TARGET_DIR`
-is respected when selecting the E2E binaries.
-
-To run only backend E2E after building:
-
-```sh
-cargo build -p api -p wallet --all-features --locked
-cargo build --manifest-path services/contract-provider/Cargo.toml --locked
-python3 scripts/poc-e2e.py --provider-binary services/contract-provider/target/debug/contract-provider
-```
-
-These are API checks. Browser behavior and the external frontend require a
-separate walkthrough.
+existing **test** database instead; tests create isolated schemas there. The
+end-to-end scenarios always start their own disposable PostgreSQL and the API.
+Both helpers remove their temporary data and require local socket access.
 
 ## On a fork of Kreivo
 
@@ -71,25 +58,19 @@ month. Make one with the
 `fork_snapshot` example of
 [sube](https://github.com/virto-network/virto-sdk/tree/main/crates/sube),
 attach it to a release with a new tag that does not match `v*.*.*`, and
-change the tag, file name and digest in `verify.yml` and the tag and file name
-above.
+change the tag, file name and digest in `verify.yml`, and the tag and file
+name above, in `infra/README.md` and in
+`docs/operations/digesta-backend-preview.md`.
 
-## Embedded contract provider
-
-The SDK is a separate workspace. Its functional gate and dependency-policy gate
-are explicit:
+To run only the end-to-end scenarios after building:
 
 ```sh
-bash scripts/verify.sh contract-provider
-bash scripts/verify.sh contract-provider-dependencies
+cargo build -p api --release --locked
+python3 scripts/poc-e2e.py --binaries target/release --kreivo-snapshot "$KREIVO_FORK_SNAPSHOT"
 ```
 
-The first checks formatting, all targets/features, strict Clippy, tests, doctests
-and build. The second enforces the exact-lock/expiring policy, including the
-owner-approved development exception recorded in the policy guide. See the [runtime guide](../services/contract-provider/README.md)
-for artifact reproduction and real-service tests. Performance acceptance needs
-a controlled idle host; functional tests do not establish latency acceptance. Keep build output and temporary databases on disk if
-`/tmp` is RAM-backed. Record current results in the PR.
+These are API checks. Browser behavior and the external frontend require a
+separate walkthrough.
 
 ## Container and gateway checks
 
@@ -100,8 +81,7 @@ bash scripts/verify.sh containers
 ```
 
 This checks Compose isolation, the independent frontend override, Nginx routing
-and SSE transport, then builds all three backend image targets as local
-`:verification` tags. It publishes nothing and reads no application secrets.
+and SSE transport, then builds the API image as a local `:verification` tag. It publishes nothing and reads no application secrets.
 To check Compose rendering alone without a daemon:
 
 ```sh
@@ -134,25 +114,11 @@ server tools and the same pinned Rust toolchain/target; it requires no agent
 bootstrap or model credentials. Third-party actions remain SHA-pinned, checkout
 credentials are not persisted, and verification has read-only repository access.
 
-Version tags still require the tagged commit to belong to `master`. Only after
-shared verification succeeds does Release publish the three backend images.
-The provider image is now `digesta-contract-provider`; see [release policy](../docs/operations/release.md).
+Version tags require the tagged commit to belong to `master`. Only after
+shared verification succeeds does Release publish the API image; see
+[release policy](../docs/operations/release.md).
 The container/gateway command is a separate check, not run by Verify.
 
 Record the tested commit, commands, results and limitations when reporting
 verification. Signed images, SBOMs and production promotion are not established
 by these workflows.
-
-SDK integration has a separate owner-approved, exact-lock dependency check:
-
-```sh
-bash scripts/verify.sh contract-provider-dependencies
-```
-
-The SDK policy expired on 2026-12-01 and accepts only its recorded package/version
-licenses and advisory IDs. A changed SDK lock requires a new review.
-
-The application workflow checks both workspaces and the exact-lock SDK policy.
-It installs the reviewed cargo-deny 0.20.2 with locked tool dependencies. The same
-workflow gates image publication; a changed lock, expired review or unaccepted
-finding blocks release.

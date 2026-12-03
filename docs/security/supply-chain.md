@@ -9,27 +9,25 @@ cargo audit
 
 ## Current dependency findings
 
-The November 12, 2026 refresh updates the affected TLS/certificate packages,
-`ctutils` and bundled SQLite. The application graph no longer reports the eight
+The November 12, 2026 refresh updates the affected TLS/certificate packages
+and `ctutils`. The application graph no longer reports the eight
 vulnerability advisories found before the update.
 The November 17 follow-up replaces protocol's unmaintained `chrono` dependency
 with the existing `time` dependency, preserving date and ISO-week validation.
 
-SQLx tracks upstream `main` until a release supports patched
-`libsqlite3-sys 0.39.1`. Both lockfiles retain the tested commit. This includes other
-unreleased SQLx fixes, so verification covers PostgreSQL transactions as well as
-wallet/provider SQLite persistence. The Git source allowance is limited to SQLx
-and requires an explicit branch or stronger pin; the provider policy also pins its entire lockfile.
+SQLx tracks upstream `main`; the lockfile retains the tested commit. This
+includes unreleased SQLx fixes, so verification covers PostgreSQL transactions.
+The Git source allowance is limited to SQLx and virto-sdk and requires an
+explicit branch or stronger pin.
 
 The `dependencies` job of continuous integration runs `cargo deny check` and
-`cargo audit` on the root workspace (`bash scripts/verify.sh dependencies`).
+`cargo audit` on the workspace (`bash scripts/verify.sh dependencies`).
 Its exceptions are in [deny.toml](../../deny.toml), each with its reason;
 `cargo audit` ignores the one vulnerability, in `.cargo/audit.toml`, and only
 warns about unmaintained crates:
 
 - CC0-1.0 or BSL-1.0 for single crates: `constant_time_eq` 0.1.5 through
-  smoldot, `bip39`, `bitcoin_hashes` and `hex-conservative` through the wallet,
-  `base16` and `xxhash-rust` through leptos in `apps/example-web`.
+  smoldot, and `base16` and `xxhash-rust` through leptos in `apps/example-web`.
 - RUSTSEC-2026-0620 in `curve25519-dalek` 4.1.3, through schnorrkel,
   ed25519-zebra and x25519-dalek: its AVX-512 backend is used only by a nightly
   compiler, and every build is pinned to stable 1.96.1. A nightly build would
@@ -42,15 +40,14 @@ locked but not compiled. Advisories are fetched when the check runs: one
 published after a merge fails the next run, of a pull request or of a release.
 
 The `kreivo` crate ([Kreivo backend](https://github.com/abako-project/backend-v2/issues/46)) adds `sube`, `pass` and `libwallet` from the virto-sdk Git repository at a pinned
-revision. They and `scale-serialization` are GPL-3.0-or-later, and the root
-policy allows that license for those crates by name, with `sube-fork` and
+revision. They and `scale-serialization` are GPL-3.0-or-later, and
+`deny.toml` allows that license for those crates by name, with `sube-fork` and
 `smoldot` under the crate's `fork` feature. The API links the crate with `fork`
 in every build, so an API binary is distributed under the GPL; whether every
-build should link the fork is open in the issue above. The separate provider
-policy keeps its own exceptions; see its [scope](../../services/contract-provider/policy/README.md).
+build should link the fork is open in the issue above.
 
-Dependabot watches both Cargo workspaces. Provider updates need review of the
-exact-lock policy before they can pass CI. See [verification](../../ci/README.md). A passing
+Dependabot watches the Cargo workspace and the GitHub Actions. See
+[verification](../../ci/README.md). A passing
 `cargo-deny` advisory check is not a claim that every dependency is safe.
 
 Docker frontend builds use wasm-bindgen-cli directly; the earlier Trunk build-tool graph was removed. Application-lock auditing does not by itself audit separately installed build tools or container packages.

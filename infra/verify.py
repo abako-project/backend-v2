@@ -23,13 +23,14 @@ def verify_compose():
     # Only harmless synthetic paths are rendered, not the caller's secret setup.
     env = dict(os.environ, LOCAL_UID="1000", LOCAL_GID="1000",
                DIGESTA_LOCAL_DIR="/tmp/digesta-config-check-not-created",
+               KREIVO_SNAPSHOT="/tmp/digesta-config-check-not-created.snap",
                EXTERNAL_FRONTEND_IMAGE="team/frontend:verification",
                ALLOWED_ORIGINS="http://localhost:8088")
     args = ["docker", "compose", "-f", str(INFRA / "compose.yaml")]
     config = json.loads(run(*args, "config", "--format", "json", env=env).stdout)
     services = config["services"]
-    assert config["name"] == "digesta-local"
-    assert set(services) == {"api", "wallet", "contract-provider", "frontend", "gateway", "postgres"}
+    assert config["name"] == "digesta-kreivo-local"
+    assert set(services) == {"api", "frontend", "gateway", "postgres"}
     assert {name for name, svc in services.items() if svc.get("ports")} == {"gateway"}
     assert services["gateway"]["ports"][0]["host_ip"] == "127.0.0.1"
     assert services["gateway"]["ports"][0]["published"] == "8088"
@@ -42,7 +43,7 @@ def verify_compose():
     assert postgres["environment"]["POSTGRES_USER"] == "digesta"
     assert postgres["environment"]["POSTGRES_DB"] == "digesta_adapter"
     assert postgres["volumes"][0]["source"] == "adapter-postgres-data"
-    for name in {"wallet", "contract-provider", "api", "frontend"}:
+    for name in {"api", "frontend"}:
         assert services[name]["image"].startswith("digesta-"), name
     for name, service in services.items():
         for volume in service.get("volumes", []):
@@ -55,19 +56,22 @@ def verify_compose():
         assert service["cap_drop"] == ["ALL"], name
         assert "no-new-privileges:true" in service["security_opt"], name
         assert len(service["tmpfs"]) == 1 and "size=" in service["tmpfs"][0], name
-        if name in {"wallet", "contract-provider"}:
-            assert set(service["networks"]) == {"backend"}, name
     assert not services["frontend"].get("secrets")
     assert not services["gateway"].get("secrets")
-    assert {s["source"] for s in services["wallet"]["secrets"]} == {
-        "master-key.hex", "root-seed.hex", "service-token"}
+    api = services["api"]
+    assert {s["source"] for s in api["secrets"]} == {"derivation-secret", "bootstrap-admin-password"}
+    assert api["environment"]["KREIVO_URL"] == "fork:/run/kreivo/kreivo.snap"
+    mounts = {volume["target"]: volume for volume in api["volumes"]}
+    assert set(mounts) == {"/data", "/run/kreivo/kreivo.snap"}
+    assert mounts["/run/kreivo/kreivo.snap"]["read_only"] is True
+    assert not mounts["/data"].get("read_only")
     override = json.loads(run(
         *args, "-f", str(INFRA / "compose.external-frontend.yaml"),
         "config", "--format", "json", env=env,
     ).stdout)
     assert "build" not in override["services"]["frontend"]
     assert override["services"]["frontend"]["image"] == "team/frontend:verification"
-    for name in {"api", "wallet", "contract-provider"}:
+    for name in {"api", "postgres", "gateway"}:
         assert override["services"][name] == services[name], name
     print("Compose isolation and external frontend override: PASS")
 

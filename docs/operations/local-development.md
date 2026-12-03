@@ -4,11 +4,11 @@ Use the [Compose startup guide](../../infra/README.md#start) from the repository
 root. It covers prerequisites, generated secrets, administrator login, data
 persistence and the independent frontend. No agent setup is required.
 
-The stack includes Nginx, a frontend, api, PostgreSQL, wallet and
-contract-provider. The gateway listens on localhost:8088. The adapter stores its data
-in PostgreSQL; wallet and contract provider use separate SQLite stores. Fresh provider state
-initializes the contracts and minimal catalog through their constructors. Keep the same
-secret/data set when restarting. See [data ownership](../architecture.md).
+The stack includes Nginx, a frontend, the API and PostgreSQL. The gateway
+listens on localhost:8088. The API stores its data in PostgreSQL and runs the
+contracts on a fork of Kreivo saved under `data/chain`. A fresh fork deploys the
+contracts and minimal catalog at the first start. Keep the same secret/data set
+and snapshot when restarting. See [data ownership](../architecture.md).
 
 ```sh
 docker compose -f infra/compose.yaml ps
@@ -17,7 +17,7 @@ docker compose -f infra/compose.yaml down
 ```
 
 Keep the startup environment variables in the same terminal. Stopping Compose
-preserves its PostgreSQL volume and bind-mounted custody/mock data. `/tmp` may be
+preserves its PostgreSQL volume and the bind-mounted fork. `/tmp` may be
 cleared by the operating system; use a private persistent directory for data you
 need to retain. Follow the startup guide to reset a coherent environment rather
 than deleting individual service stores.
@@ -26,7 +26,7 @@ than deleting individual service stores.
 
 See [verification and CI](../../ci/README.md). Rust and API E2E checks are separate
 from the Compose/Nginx smoke in `infra/verify.py`. API E2E starts disposable
-PostgreSQL and real services; it does not run a browser.
+PostgreSQL and the API on a fork; it does not run a browser.
 
 ## Local development accounts
 
@@ -66,4 +66,4 @@ The script reuses existing actors, verifies their profiles and coordinator modes
 and tops up balances below 1000 payment units through simulated Bramp deposits. It never
 resets the databases. Development passwords above are not production credentials.
 
-The API seed also saves private contact email for clients/workers and descriptive experience for each worker role in adapter/PostgreSQL. Experience does not change provider matching. Keep `DIGESTA_LOCAL_DIR` in persistent storage outside `/tmp`. Existing environments must retain their actual secrets directory and database settings; see [rename migration notes](../project/digesta-rename.md).
+The API seed also saves private contact email for clients/workers and descriptive experience for each worker role in adapter/PostgreSQL. Experience does not change provider matching. Keep `DIGESTA_LOCAL_DIR` in persistent storage outside `/tmp`. Existing environments must retain their actual secrets directory, data directory and database settings; see [environment compatibility](../project/digesta-rename.md).

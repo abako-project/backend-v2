@@ -1864,11 +1864,7 @@ async fn chain_app(snapshot: &str, data_dir: &std::path::Path) -> Result<Arc<App
             chain: Some(crate::state::ChainConfig {
                 snapshot: snapshot.into(),
                 data_dir: data_dir.into(),
-                contracts_dir: concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../contract-provider/fixtures"
-                )
-                .into(),
+                contracts_dir: concat!(env!("CARGO_MANIFEST_DIR"), "/../../bundles").into(),
                 derivation_secret: Zeroizing::new(
                     "a-derivation-secret-for-tests-only-0123456789".into(),
                 ),
