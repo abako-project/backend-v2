@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Removing a passkey ends the sessions it opened, except the session that
+  removed it. Operations those sessions sent before may still run. The
+  `sessions` table has a new column: start with fresh PostgreSQL.
 - Any of an account's passkeys can log in, not only the one registered last:
   the options of `POST /api/auth/passkeys/login/options` list them all in
   `allowCredentials`.

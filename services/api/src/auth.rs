@@ -385,7 +385,7 @@ async fn device_login(
     app.audit(Some(&id.to_string()), None, "login", "ok")
         .await?;
     // A password change may have gone through since the record was read.
-    create_session_for(app, id, wallet, StatusCode::OK, Some(&stored)).await
+    create_session_for(app, id, wallet, StatusCode::OK, Some(&stored), None).await
 }
 
 fn view(row: &PgRow) -> Result<SessionView, Error> {
@@ -416,7 +416,18 @@ async fn create_session(
     wallet: WalletView,
     status: StatusCode,
 ) -> Result<Response, Error> {
-    create_session_for(app, id, wallet, status, None).await
+    create_session_for(app, id, wallet, status, None, None).await
+}
+
+/// Create a session opened by the passkey `passkey`, a `credential_ref`: it
+/// ends when the passkey is removed, and is refused if it already was.
+pub(crate) async fn create_passkey_session(
+    app: &App,
+    id: PrincipalId,
+    wallet: WalletView,
+    passkey: &str,
+) -> Result<Response, Error> {
+    create_session_for(app, id, wallet, StatusCode::OK, None, Some(passkey)).await
 }
 
 /// Create a session. With `unlocked`, the password record the login was
@@ -427,6 +438,7 @@ async fn create_session_for(
     wallet: WalletView,
     status: StatusCode,
     unlocked: Option<&str>,
+    passkey: Option<&str>,
 ) -> Result<Response, Error> {
     let session_token = token()?;
     let csrf_token = token()?;
@@ -450,6 +462,19 @@ async fn create_session_for(
     if unlocked.is_some_and(|record| record != standing) {
         return Err(Error::Unauthorized);
     }
+    // The removal of a passkey holds the same lock.
+    if let Some(passkey) = passkey {
+        let standing: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM passkey_credentials WHERE credential_ref = $1 AND principal_id = $2)",
+        )
+        .bind(passkey)
+        .bind(id.to_string())
+        .fetch_one(&mut *transaction)
+        .await?;
+        if !standing {
+            return Err(Error::Unauthorized);
+        }
+    }
     sqlx::query("DELETE FROM sessions WHERE expires_at <= $1")
         .bind(time)
         .execute(&mut *transaction)
@@ -457,8 +482,8 @@ async fn create_session_for(
     // Bound sessions per principal without revoking the most recent active clients.
     sqlx::query("DELETE FROM sessions WHERE principal_id = $1 AND token_hash NOT IN (SELECT token_hash FROM sessions WHERE principal_id = $2 ORDER BY expires_at DESC LIMIT 15)")
         .bind(id.to_string()).bind(id.to_string()).execute(&mut *transaction).await?;
-    sqlx::query("INSERT INTO sessions(token_hash, principal_id, csrf_token, expires_at) VALUES ($1, $2, $3, $4)")
-        .bind(hash(session_token.as_bytes()).to_vec()).bind(id.to_string()).bind(csrf_token.as_str()).bind(time + lifetime).execute(&mut *transaction).await?;
+    sqlx::query("INSERT INTO sessions(token_hash, principal_id, csrf_token, expires_at, passkey_ref) VALUES ($1, $2, $3, $4, $5)")
+        .bind(hash(session_token.as_bytes()).to_vec()).bind(id.to_string()).bind(csrf_token.as_str()).bind(time + lifetime).bind(passkey).execute(&mut *transaction).await?;
     let row = sqlx::query("SELECT display_name, is_admin FROM principals WHERE principal_id = $1")
         .bind(id.to_string())
         .fetch_one(&mut *transaction)

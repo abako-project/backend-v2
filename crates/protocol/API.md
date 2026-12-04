@@ -203,6 +203,11 @@ Authenticated mutations also send `X-CSRF-Token` from the current `SessionView`.
 Usernames are 3–64 ASCII letters/digits or `._-`, normalized to lowercase;
 passwords are 12–1024 UTF-8 bytes. The browser never receives signing keys.
 
+Removing a passkey ends the sessions it opened, but not the session that
+removed it. An account's sessions share one key on the chain, which stays
+until its own end, at most 15 minutes: an operation that an ended session sent
+before the removal may still be signed and run.
+
 ```javascript
 const session = await fetch(`${apiBase}/api/auth/session`, {
   credentials: "include",

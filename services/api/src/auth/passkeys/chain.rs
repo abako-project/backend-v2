@@ -2,7 +2,7 @@
 //! answers the chain's challenge, and the chain verifies the answer. The API
 //! checks only what the chain does not, before submitting.
 use super::{CEREMONY_SECONDS, CeremonyOptions, LoginVerifyRequest, RegisterVerifyRequest};
-use crate::auth::{Session, chain_error, create_session, settle, unlock_device};
+use crate::auth::{Session, chain_error, create_passkey_session, settle, unlock_device};
 use crate::chain::Chain;
 use crate::state::{App, Error, now, parse, token};
 use axum::{http::StatusCode, response::Response};
@@ -439,18 +439,67 @@ pub(super) async fn remove(
     .fetch_optional(&app.db)
     .await?
     .ok_or(Error::NotFound)?;
+    // The removal runs to its end whoever waits for it.
+    let work = withdraw(
+        app.db.clone(),
+        chain.clone(),
+        username,
+        admin,
+        principal.clone(),
+        credential_ref,
+        credential_id,
+        session.token_hash.to_vec(),
+    );
+    tokio::spawn(async move {
+        let removed = work.await;
+        if let Err(error) = &removed {
+            tracing::warn!(?error, "a passkey removal did not complete");
+        }
+        removed
+    })
+    .await??;
+    app.audit(Some(&principal), None, "passkey_removed", "ok")
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Remove the passkey `credential_ref` from the chain and the account. The
+/// sessions it opened end with it, but the one that asked, `keep`, whose user
+/// has just given the password, stays.
+#[allow(clippy::too_many_arguments)]
+async fn withdraw(
+    db: sqlx::PgPool,
+    chain: Chain,
+    username: String,
+    admin: Key,
+    principal: String,
+    credential_ref: String,
+    credential_id: Vec<u8>,
+    keep: Vec<u8>,
+) -> Result<(), Error> {
     chain
         .remove_device(&username, &admin, passkey_device(&credential_id))
         .await
         .map_err(chain_error)?;
+    let mut transaction = db.begin().await?;
+    sqlx::query("SELECT 1 FROM principals WHERE principal_id = $1 FOR UPDATE")
+        .bind(&principal)
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::query(
+        "UPDATE sessions SET passkey_ref = NULL WHERE token_hash = $1 AND passkey_ref = $2",
+    )
+    .bind(keep)
+    .bind(&credential_ref)
+    .execute(&mut *transaction)
+    .await?;
     sqlx::query("DELETE FROM passkey_credentials WHERE credential_ref = $1 AND principal_id = $2")
         .bind(credential_ref)
         .bind(&principal)
-        .execute(&app.db)
+        .execute(&mut *transaction)
         .await?;
-    app.audit(Some(&principal), None, "passkey_removed", "ok")
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
+    transaction.commit().await?;
+    Ok(())
 }
 
 pub(super) async fn login_options(
@@ -511,9 +560,14 @@ pub(super) async fn login_verify(
     let answer = assertion(&asserted, &login.challenge(), &relying_party()).map_err(chain_error)?;
     // The passkey that answered, which must be one of the account's.
     let answered = request.credential.raw_id.to_vec();
-    if !credential_ids(app, principal).await?.contains(&answered) {
-        return Err(Error::Unauthorized);
-    }
+    let passkey: String = sqlx::query_scalar(
+        "SELECT credential_ref FROM passkey_credentials WHERE principal_id = $1 AND credential_id = $2 AND passkey_json::jsonb ? 'device'",
+    )
+    .bind(principal.to_string())
+    .bind(&answered)
+    .fetch_optional(&app.db)
+    .await?
+    .ok_or(Error::Unauthorized)?;
     let login = login.with_device(passkey_device(&answered));
     let (account, _) = chain
         .open_passkey_session(login, answer)
@@ -530,7 +584,8 @@ pub(super) async fn login_verify(
         account_id: account,
         lifecycle: WalletLifecycle::Active,
     };
+    let session = create_passkey_session(app, principal, wallet, &passkey).await?;
     app.audit(Some(&principal.to_string()), None, "passkey_login", "ok")
         .await?;
-    create_session(app, principal, wallet, StatusCode::OK).await
+    Ok(session)
 }
