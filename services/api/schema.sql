@@ -16,13 +16,6 @@ CREATE TABLE principals (
     passkey_user_id TEXT UNIQUE
 );
 
-CREATE TABLE sessions (
-    token_hash BYTEA PRIMARY KEY CHECK (octet_length(token_hash) = 32),
-    principal_id TEXT NOT NULL REFERENCES principals(principal_id),
-    csrf_token TEXT NOT NULL,
-    expires_at BIGINT NOT NULL
-);
-
 CREATE TABLE operations (
     creation_sequence BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     operation_id TEXT NOT NULL UNIQUE,
@@ -139,6 +132,15 @@ CREATE TABLE passkey_credentials (
     passkey_json TEXT NOT NULL,
     sign_count BIGINT NOT NULL DEFAULT 0 CHECK (sign_count >= 0),
     created_at BIGINT NOT NULL
+);
+
+CREATE TABLE sessions (
+    token_hash BYTEA PRIMARY KEY CHECK (octet_length(token_hash) = 32),
+    principal_id TEXT NOT NULL REFERENCES principals(principal_id),
+    csrf_token TEXT NOT NULL,
+    expires_at BIGINT NOT NULL,
+    -- The passkey that opened the session, which ends with it.
+    passkey_ref TEXT REFERENCES passkey_credentials(credential_ref) ON DELETE CASCADE
 );
 
 CREATE TABLE passkey_ceremonies (

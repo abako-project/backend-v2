@@ -774,8 +774,8 @@ def exercise_auxiliary(base, admin_password, api):
     exercise_bramp(base, admin, with_passkey, outsider)
     owner.authenticate("/api/auth/login", {"username": usernames[0], "password": password})
     # The passkey logs in beside a session of the password's too.
-    log_in_with_the_passkey(base, passkey, usernames[0], owner.session)
-    log_in_with_the_passkey(base, newer, usernames[0], owner.session)
+    older_session = log_in_with_the_passkey(base, passkey, usernames[0], owner.session)
+    newer_session = log_in_with_the_passkey(base, newer, usernames[0], owner.session)
     offered = Client(base).request("POST", "/api/auth/passkeys/login/options",
                                    {"username": usernames[0]})["options"]["publicKey"]["allowCredentials"]
     remove_the_passkey(base, owner, usernames[0], password, newer_id)
@@ -788,7 +788,14 @@ def exercise_auxiliary(base, admin_password, api):
         "ceremonyId": login["ceremonyId"],
         "credential": newer.answer("get", login["options"]),
     }, 401, timeout=DEVICE_SECONDS)
+    # The removal ended the session the passkey opened, and no other.
+    newer_session.request("GET", "/api/auth/session", expected=401)
+    for other in (owner, with_passkey, older_session):
+        other.request("GET", "/api/auth/session")
     remove_the_passkey(base, owner, usernames[0], password, passkey_id)
+    for ended in (with_passkey, older_session):
+        ended.request("GET", "/api/auth/session", expected=401)
+    owner.request("GET", "/api/auth/session")
     exercise_catalog(admin, worker, outsider)
 
 

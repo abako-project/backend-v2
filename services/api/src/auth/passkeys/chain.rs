@@ -2,7 +2,7 @@
 //! answers the chain's challenge, and the chain verifies the answer. The API
 //! checks only what the chain does not, before submitting.
 use super::{CEREMONY_SECONDS, CeremonyOptions, LoginVerifyRequest, RegisterVerifyRequest};
-use crate::auth::{Session, chain_error, create_session, settle, unlock_device};
+use crate::auth::{Session, chain_error, create_passkey_session, settle, unlock_device};
 use crate::chain::Chain;
 use crate::state::{App, Error, now, parse, token};
 use axum::{http::StatusCode, response::Response};
@@ -443,11 +443,26 @@ pub(super) async fn remove(
         .remove_device(&username, &admin, passkey_device(&credential_id))
         .await
         .map_err(chain_error)?;
+    // The sessions the passkey opened end with it, but the one that asked,
+    // whose user has just given the password, stays.
+    let mut transaction = app.db.begin().await?;
+    sqlx::query("SELECT 1 FROM principals WHERE principal_id = $1 FOR UPDATE")
+        .bind(&principal)
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::query(
+        "UPDATE sessions SET passkey_ref = NULL WHERE token_hash = $1 AND passkey_ref = $2",
+    )
+    .bind(session.token_hash.to_vec())
+    .bind(&credential_ref)
+    .execute(&mut *transaction)
+    .await?;
     sqlx::query("DELETE FROM passkey_credentials WHERE credential_ref = $1 AND principal_id = $2")
         .bind(credential_ref)
         .bind(&principal)
-        .execute(&app.db)
+        .execute(&mut *transaction)
         .await?;
+    transaction.commit().await?;
     app.audit(Some(&principal), None, "passkey_removed", "ok")
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -511,9 +526,14 @@ pub(super) async fn login_verify(
     let answer = assertion(&asserted, &login.challenge(), &relying_party()).map_err(chain_error)?;
     // The passkey that answered, which must be one of the account's.
     let answered = request.credential.raw_id.to_vec();
-    if !credential_ids(app, principal).await?.contains(&answered) {
-        return Err(Error::Unauthorized);
-    }
+    let passkey: String = sqlx::query_scalar(
+        "SELECT credential_ref FROM passkey_credentials WHERE principal_id = $1 AND credential_id = $2 AND passkey_json::jsonb ? 'device'",
+    )
+    .bind(principal.to_string())
+    .bind(&answered)
+    .fetch_optional(&app.db)
+    .await?
+    .ok_or(Error::Unauthorized)?;
     let login = login.with_device(passkey_device(&answered));
     let (account, _) = chain
         .open_passkey_session(login, answer)
@@ -532,5 +552,5 @@ pub(super) async fn login_verify(
     };
     app.audit(Some(&principal.to_string()), None, "passkey_login", "ok")
         .await?;
-    create_session(app, principal, wallet, StatusCode::OK).await
+    create_passkey_session(app, principal, wallet, &passkey).await
 }
