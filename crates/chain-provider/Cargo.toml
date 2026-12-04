@@ -13,7 +13,7 @@ fork = ["kreivo/fork"]
 [dependencies]
 protocol.workspace = true
 kreivo.workspace = true
-pass.workspace = true
+pass = { workspace = true, features = ["webauthn-attestation"] }
 axum.workspace = true
 tokio.workspace = true
 serde.workspace = true
