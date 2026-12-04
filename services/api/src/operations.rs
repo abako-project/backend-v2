@@ -14,6 +14,16 @@ use sqlx::{Row, postgres::PgRow};
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::watch, task::JoinSet};
 
+/// The code of an operation refused because its account's session had ended.
+pub(crate) const SESSION_EXPIRED: &str = "session_expired";
+
+/// Whether a `Rejected` operation that may have been submitted is known not
+/// to have run: the provider refused it, which it does only after checking
+/// that it holds no receipt for the call.
+pub(crate) fn refused_by_provider(code: Option<&str>) -> bool {
+    matches!(code, Some("provider_rejected" | SESSION_EXPIRED))
+}
+
 pub(crate) fn visible(project: &ProjectCore, account: AccountId32) -> bool {
     project.client == account
         || project.coordinator == account
@@ -701,7 +711,11 @@ async fn advance(app: &App, job: &mut Job, time: i64) -> Result<(), Error> {
                 job.next = time + 1;
             }
             SigningJobStatus::Rejected => {
-                job.terminal(ProviderOperationStatus::Rejected, "signing_rejected");
+                let code = match signed.rejection_code.as_deref() {
+                    Some(SESSION_EXPIRED) => SESSION_EXPIRED,
+                    _ => "signing_rejected",
+                };
+                job.terminal(ProviderOperationStatus::Rejected, code);
             }
             SigningJobStatus::Signed => {
                 let signature = signed.signature.ok_or(Error::Dependency)?;
@@ -770,9 +784,14 @@ async fn advance(app: &App, job: &mut Job, time: i64) -> Result<(), Error> {
     if status.is_client_error() && !matches!(status.as_u16(), 408 | 429) {
         // A refusal comes after the receipt check: this immutable call was
         // not run, now or before.
-        tracing::info!(operation = %job.id, code = response.error_code().as_deref().unwrap_or("unknown"),
+        let refusal = response.error_code();
+        tracing::info!(operation = %job.id, code = refusal.as_deref().unwrap_or("unknown"),
             "the provider refused an operation");
-        job.terminal(ProviderOperationStatus::Rejected, "provider_rejected");
+        let code = match refusal.as_deref() {
+            Some(SESSION_EXPIRED) => SESSION_EXPIRED,
+            _ => "provider_rejected",
+        };
+        job.terminal(ProviderOperationStatus::Rejected, code);
         return Ok(());
     }
     Err(Error::Dependency)

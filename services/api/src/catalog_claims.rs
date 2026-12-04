@@ -179,7 +179,9 @@ pub(crate) async fn completion(
     }
     let known = match status {
         ProviderOperationStatus::Finalized => true,
-        ProviderOperationStatus::Rejected => !submitted || code == Some("provider_rejected"),
+        ProviderOperationStatus::Rejected => {
+            !submitted || crate::operations::refused_by_provider(code)
+        }
         ProviderOperationStatus::Expired => !submitted,
         _ => false,
     };
