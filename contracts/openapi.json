@@ -4184,7 +4184,7 @@
           "Authentication"
         ],
         "summary": "Complete a previously started passkey login",
-        "description": "Verifies and consumes the username-bound ceremony, then issues the same opaque session and CSRF contract as password login.",
+        "description": "Verifies and consumes the username-bound ceremony, then issues the same opaque session and CSRF contract as password login. credential.rawId names the passkey that answered; one that is not a passkey of the account is refused with the authentication error.",
         "security": [],
         "requestBody": {
           "required": true,

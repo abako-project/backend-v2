@@ -78,7 +78,7 @@ adapter, but clients needing retry safety should always supply one.
 | GET /api/auth/passkeys | — | Own credential references |
 | POST /api/auth/passkeys/{credentialId}/remove | `{"currentPassword":"..."}` | 204 after reauthentication |
 | POST /api/auth/passkeys/login/options | `{"username":"..."}` | WebAuthn request options and a ceremony ID; `allowCredentials` lists every passkey of the account, and any of them may answer; 401 for an unknown username and for an account without a passkey |
-| POST /api/auth/passkeys/login/verify | Ceremony ID and assertion | 200 SessionView |
+| POST /api/auth/passkeys/login/verify | Ceremony ID and assertion | 200 SessionView; `credential.rawId` names the passkey that answered, and one that is not the account's is 401 |
 | GET /api/profiles/me | — | Own full ProfilesView from adapter PostgreSQL |
 | PUT /api/profiles/me | Tagged `{"section":"client","profile":{...}}` or `section: "worker"` | Replace only that descriptive profile section; returns full ProfilesView |
 | GET /api/profiles/{principalId} | — | PublicProfilesView without email, department or session data; no login |

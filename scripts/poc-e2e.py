@@ -776,7 +776,18 @@ def exercise_auxiliary(base, admin_password, api):
     # The passkey logs in beside a session of the password's too.
     log_in_with_the_passkey(base, passkey, usernames[0], owner.session)
     log_in_with_the_passkey(base, newer, usernames[0], owner.session)
+    offered = Client(base).request("POST", "/api/auth/passkeys/login/options",
+                                   {"username": usernames[0]})["options"]["publicKey"]["allowCredentials"]
     remove_the_passkey(base, owner, usernames[0], password, newer_id)
+    # A removed passkey's answer is refused, even when a client offers it.
+    login = Client(base).request("POST", "/api/auth/passkeys/login/options", {"username": usernames[0]})
+    require(len(login["options"]["publicKey"]["allowCredentials"]) == 1,
+            "the login options still offer the removed passkey")
+    login["options"]["publicKey"]["allowCredentials"] = offered
+    Client(base).request("POST", "/api/auth/passkeys/login/verify", {
+        "ceremonyId": login["ceremonyId"],
+        "credential": newer.answer("get", login["options"]),
+    }, 401, timeout=DEVICE_SECONDS)
     remove_the_passkey(base, owner, usernames[0], password, passkey_id)
     exercise_catalog(admin, worker, outsider)
 

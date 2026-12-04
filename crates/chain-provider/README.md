@@ -114,7 +114,9 @@ too.
   skill name.
 - The chain's time can run ahead of the wall clock after a burst of
   transactions, and receipts carry the chain's time.
-- A login with a passkey is for one passkey, the one registered last.
+- A login with a passkey is prepared for one of the account's passkeys and
+  may be answered by another of them: `PasskeyLogin::with_device` binds it to
+  the one that answered, since the challenge does not name the device.
 - The first start takes about 20 seconds per day of the snapshot's age: the
   runtime's scheduler works through every relay block the clock skips. The
   `catch_up` example of `kreivo` saves a copy that starts at once.
