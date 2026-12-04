@@ -122,6 +122,19 @@ pub struct SessionRequest {
     pending: Box<Pending>,
 }
 
+impl SessionRequest {
+    /// The same request, to be answered by `device`, another device of the
+    /// same account. What a device signs does not name the device, so the
+    /// challenge stays the same; the runtime checks the answer against
+    /// `device`'s key.
+    #[must_use]
+    pub fn with_device(mut self, device: AccountId32) -> Self {
+        self.device = device;
+        self.pending.identity.device_id = DeviceId(device.into_bytes());
+        self
+    }
+}
+
 fn block_number(number: u64) -> Result<u32> {
     u32::try_from(number).map_err(|_| Error::Decode("block number above u32".into()))
 }

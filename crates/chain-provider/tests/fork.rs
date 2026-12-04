@@ -484,6 +484,69 @@ async fn a_passkey_is_added_opens_sessions_and_is_removed() -> Outcome {
     .await?;
     assert_eq!(receipt.outcome, ExecutionOutcome::Success);
 
+    // A second passkey. A login asked of it may be answered by the first,
+    // once it is bound to the passkey that answered.
+    let mut other = WebauthnAuthenticator::new(SoftPasskey::new(true));
+    let enrollment = provider.passkey_enrollment("alice").await?;
+    let options: CreationChallengeResponse = serde_json::from_value(json!({"publicKey": {
+        "rp": {"id": "localhost", "name": "Digesta"},
+        "user": {"id": URL_SAFE_NO_PAD.encode([7_u8; 16]), "name": "alice", "displayName": "Alice"},
+        "challenge": URL_SAFE_NO_PAD.encode(enrollment.challenge),
+        "pubKeyCredParams": [{"type": "public-key", "alg": -7}],
+        "timeout": 300_000,
+        "attestation": "none",
+        "authenticatorSelection": {"userVerification": "required", "requireResidentKey": false},
+    }}))?;
+    let created = other
+        .do_registration(origin.clone(), options)
+        .map_err(|error| format!("create: {error:?}"))?;
+    let created = Created {
+        attestation_object: created.response.attestation_object.to_vec(),
+        client_data_json: created.response.client_data_json.to_vec(),
+    };
+    let registration = passkeys::registration(&created, &enrollment.challenge, &party)?;
+    let second = provider
+        .add_passkey(&password, enrollment, registration)
+        .await
+        .map_err(|error| format!("adding the second passkey: {error}"))?;
+    assert_ne!(second, device);
+    let mut answer_with_the_first = |login: &chain_provider::PasskeyLogin| -> Outcome<_> {
+        let challenge = login.challenge();
+        let asserted = authenticator
+            .do_authentication(origin.clone(), request(challenge)?)
+            .map_err(|error| format!("get: {error:?}"))?;
+        let asserted = Asserted {
+            authenticator_data: asserted.response.authenticator_data.to_vec(),
+            client_data_json: asserted.response.client_data_json.to_vec(),
+            signature: asserted.response.signature.to_vec(),
+        };
+        Ok(passkeys::assertion(&asserted, &challenge, &party)?)
+    };
+    let login = provider.passkey_login("alice", second).await?;
+    let assertion = answer_with_the_first(&login)?;
+    assert!(
+        provider
+            .open_passkey_session(login, assertion)
+            .await
+            .is_err(),
+        "the chain took the first passkey's answer as the second's"
+    );
+    let login = provider.passkey_login("alice", second).await?;
+    let assertion = answer_with_the_first(&login)?;
+    let (account, _) = provider
+        .open_passkey_session(login.with_device(device), assertion)
+        .await
+        .map_err(|error| format!("opening the first passkey's session: {error}"))?;
+    assert_eq!(account, alice);
+    // Its session signs: the command runs, whatever the contract answers.
+    command(
+        &provider,
+        alice,
+        2,
+        ProviderCommand::RegisterWorkerCore(registration_request(2)),
+    )
+    .await?;
+
     // Removed by the password's device, it opens nothing more.
     provider.remove_device("alice", &password, device).await?;
     let login = provider.passkey_login("alice", device).await?;

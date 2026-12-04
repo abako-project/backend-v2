@@ -89,7 +89,6 @@ lifetime is the session's.
   ties a passkey to the host of the page that created it. The API does not
   start unless `WEBAUTHN_RP_ID` is the host of `WEBAUTHN_ORIGIN`.
 - `ENABLE_MOCK_FUNDING` reaches the Dao at the fork's first start only.
-- A login with a passkey uses the passkey registered last.
 - A password that is lost cannot be reset: nothing but its device, or a
   passkey for the calls a passkey may make, speaks for the account.
 
