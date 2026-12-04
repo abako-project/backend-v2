@@ -77,7 +77,8 @@ adapter, but clients needing retry safety should always supply one.
 | POST /api/auth/passkeys/register/verify | Ceremony ID and credential | 201 after challenge verification |
 | GET /api/auth/passkeys | — | Own credential references |
 | POST /api/auth/passkeys/{credentialId}/remove | `{"currentPassword":"..."}` | 204 after reauthentication |
-| POST /api/auth/passkeys/login/verify | Ceremony ID and assertion | SessionView; login/options is not yet exposed |
+| POST /api/auth/passkeys/login/options | `{"username":"..."}` | WebAuthn request options and a ceremony ID, for the passkey registered last; 401 for an unknown username and for an account without a passkey |
+| POST /api/auth/passkeys/login/verify | Ceremony ID and assertion | 200 SessionView |
 | GET /api/profiles/me | — | Own full ProfilesView from adapter PostgreSQL |
 | PUT /api/profiles/me | Tagged `{"section":"client","profile":{...}}` or `section: "worker"` | Replace only that descriptive profile section; returns full ProfilesView |
 | GET /api/profiles/{principalId} | — | PublicProfilesView without email, department or session data; no login |
@@ -148,9 +149,10 @@ The public request never selects a privileged wallet or spoofed origin.
 The direct task routes resolve project ownership from provider state and apply the
 same authorization as the project-nested aliases. Profile writes are adapter-local
 PostgreSQL updates and return directly, not a signed provider operation. Bramp
-and skill-request mutations use the signed 202 operation flow. Passkey credential
-management is adapter-local PostgreSQL state, not a provider command. The
-passkey login/options route remains blocked by the username/email policy decision.
+and skill-request mutations use the signed 202 operation flow. A passkey is a
+device of the user's account on the chain, added and removed with the password:
+its routes answer directly, not through a 202 operation. A login with a passkey
+starts at `login/options` with the username and uses the passkey registered last.
 
 Planning and proposal read models expose a provider-owned `revision`. Acceptance
 bodies are `{"expectedRevision":7}`: planning accept and accept-delivery use the
@@ -177,12 +179,20 @@ detailed reservations remain internal provider data.
 
 The complete public schema is `contracts/openapi.json`. The adapter serves it at
 `/api/openapi.json` from `OPENAPI_PATH` (default `contracts/openapi.json`).
-Registration, login, the schema document, public profile projections and individual
+Registration, login with a password or a passkey, the schema document,
+GET /api/platform, GET /api/catalog, public profile projections and individual
 dispute reads are public;
 every other route requires a session.
 
 The cookie is `digesta_session`, HttpOnly, SameSite=Lax, Path=/api. It lasts as
-long as the account's session on the chain, at most 15 minutes. Secure is enabled outside local HTTP development. Both frontend clients
+long as the account's session on the chain, at most 15 minutes. No request
+extends a session, and `SessionView` does not say when it ends. A restart of
+the API ends every session; a logout ends one, and a password change ends the
+account's other ones. A route that needs a session then answers 401
+`invalid_credentials`, an open `/api/events` stream closes, and the user logs
+in again. The same 401 answers a wrong `currentPassword` and a passkey ceremony
+that was used or has expired: ask GET /api/auth/session before taking a 401
+for the session's end. Secure is enabled outside local HTTP development. Both frontend clients
 send `credentials: "include"`. Credentialed cross-origin access requires an exact
 allowed Origin. Separate same-site origins work with this cookie policy; unrelated
 cross-site hosting requires an explicit cookie/TLS decision, not relaxed defaults.
@@ -219,6 +229,26 @@ send a fresh business operation meanwhile. A finalized receipt still needs its e
 outcome checked. Revisions, cursors and timestamps are u64 JSON integers; clients
 must preserve exact integers rather than round values above JavaScript's safe
 integer range. Money is always an exact decimal string.
+
+A request repeated with the same `Idempotency-Key` and body never runs again:
+it answers 202 with that operation's present status. Keep the key when an
+answer was lost and while the operation is pending or `OutcomeUnknown`. Use a new key only after
+the operation ended `Rejected` or `Expired`: it did not run, and its
+`errorCode` says why. On an operation that is pending or `OutcomeUnknown`,
+`errorCode` is the failure of the last attempt and may clear.
+
+| `errorCode` | Status | Why |
+|---|---|---|
+| `signing_rejected` | `Rejected` | The account had no session when the call was to be signed: the session ended, or the API restarted. Log in again first |
+| `provider_rejected` | `Rejected` | The call was refused when it was sent, for example because the account's session had ended by then or the API had restarted |
+| `expired` | `Expired` | Its turn did not come within five minutes of the 202, for example behind an earlier operation that had not settled. It shows `Expired` once its turn comes |
+| `skill_name_exists` | `Rejected` | The catalog already has a skill of that name |
+| `provider_instance_changed` | `Rejected` | The marketplace's data was replaced after the request. After a submission the status is `OutcomeUnknown` instead |
+| an HTTP error's code, such as `dependency_unavailable` | `Rejected` | A step before sending failed five times in a row, over about 30 seconds |
+
+A call the contracts refuse is different: its operation ends `Finalized`, and
+its `receipt.outcome`, or `taskResult.outcome` for a task operation, is
+`{"type":"Failed","code":"..."}`.
 
 SSE uses event name `notification`, `id` equal to `notificationId`, and JSON
 `NotificationView` in `data`. Native EventSource uses `withCredentials: true` for
