@@ -33,8 +33,9 @@ ORIGINS = ("http://localhost:8088", "http://localhost:5173")
 # software passkey answers as that page's browser.
 PASSKEY_ORIGIN = ORIGINS[0]
 PASSKEY_HOST = urllib.parse.urlsplit(PASSKEY_ORIGIN).hostname
-# A request that waits for a transaction of an account's device may take
-# longer than the others on a slow machine.
+# A request that waits for a transaction of an account's device (a
+# registration, a login, a passkey added or removed) may take longer than the
+# others on a slow machine.
 DEVICE_SECONDS = 60
 
 
@@ -89,7 +90,8 @@ class Client:
             return value
 
     def authenticate(self, path, body):
-        self.session = self.request("POST", path, body, 201 if path.endswith("/register") else 200)
+        self.session = self.request("POST", path, body, 201 if path.endswith("/register") else 200,
+                                    timeout=DEVICE_SECONDS)
         return self.session["accountId"]
 
     def command(self, method, path, body=None, operation_id=None, expected_outcome="Success", expected_status="Finalized"):
@@ -612,8 +614,8 @@ def add_a_passkey(api, owner, password):
     return passkey, listed[0]["id"]
 
 
-def log_in_with_the_passkey(base, passkey, username, account):
-    """A login with the passkey and no password: the client of its session."""
+def log_in_with_the_passkey(base, passkey, username, owner):
+    """A login with the passkey and no password, for the account of `owner`: the client of its session."""
     visitor = Client(base)
     # A login's transaction is prepared with its options, for the account's
     # next nonce: a transaction of the account in between would void it.
@@ -622,10 +624,12 @@ def log_in_with_the_passkey(base, passkey, username, account):
              "credential": passkey.answer("get", login["options"])}
     visitor.session = visitor.request("POST", "/api/auth/passkeys/login/verify", proof,
                                       timeout=DEVICE_SECONDS)
-    require(visitor.session["accountId"] == account, "the passkey logged into another account")
+    require(visitor.session["accountId"] == owner["accountId"]
+            and visitor.session["principalId"] == owner["principalId"],
+            "the passkey logged into another account")
     # A ceremony is used once.
     Client(base).request("POST", "/api/auth/passkeys/login/verify", proof, 401)
-    require(visitor.request("GET", "/api/auth/session")["accountId"] == account,
+    require(visitor.request("GET", "/api/auth/session")["accountId"] == owner["accountId"],
             "the passkey's session does not answer")
     return visitor
 
@@ -758,10 +762,11 @@ def exercise_auxiliary(base, admin_password, api):
     admin.authenticate("/api/auth/login", {"username": "admin", "password": admin_password})
     for actor, username in zip((worker, outsider), usernames[1:]):
         actor.authenticate("/api/auth/login", {"username": username, "password": password})
-    with_passkey = log_in_with_the_passkey(base, passkey, usernames[0],
-                                           owner.session["accountId"])
+    with_passkey = log_in_with_the_passkey(base, passkey, usernames[0], owner.session)
     exercise_bramp(base, admin, with_passkey, outsider)
     owner.authenticate("/api/auth/login", {"username": usernames[0], "password": password})
+    # The passkey logs in beside a session of the password's too.
+    log_in_with_the_passkey(base, passkey, usernames[0], owner.session)
     remove_the_passkey(base, owner, usernames[0], password, passkey_id)
     exercise_catalog(admin, worker, outsider)
 
@@ -849,7 +854,7 @@ def stop_the_provider_mid_command(base, admin_password, api):
 
 
 class Api:
-    """The API process of a scenario, which a scenario may start again after it exits."""
+    """The API process of a scenario, which a scenario may stop and start again."""
 
     def __init__(self, stack, binaries, environment, log, chain):
         self.stack, self.binaries, self.environment, self.log = stack, binaries, environment, log
@@ -876,6 +881,7 @@ class Api:
     def restart(self):
         """Stop the API and start it again: every session ends, and its key is gone."""
         stop_process(self.process)
+        require(self.process.returncode == 0, "the API did not stop cleanly when asked to")
         self.start()
 
     def logged(self, text):
@@ -896,7 +902,7 @@ def run_on_fork(binaries, snapshot, scenario=exercise):
     """Run a scenario against one API process that runs the contracts on a Kreivo fork.
 
     A scenario takes the API's base URL, the administrator's password and the
-    API process, which it may start again after it exits.
+    API process, which it may stop and start again.
     """
     with ExitStack() as stack:
         directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="digesta-e2e-fork-")))
