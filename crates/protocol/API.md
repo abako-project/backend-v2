@@ -185,14 +185,16 @@ dispute reads are public;
 every other route requires a session.
 
 The cookie is `digesta_session`, HttpOnly, SameSite=Lax, Path=/api. It lasts as
-long as the account's session on the chain, at most 15 minutes. No request
-extends a session, and `SessionView` does not say when it ends. A restart of
-the API ends every session; a logout ends one, and a password change ends the
-account's other ones. A route that needs a session then answers 401
-`invalid_credentials`, an open `/api/events` stream closes, and the user logs
-in again. The same 401 answers a wrong `currentPassword` and a passkey ceremony
-that was used or has expired: ask GET /api/auth/session before taking a 401
-for the session's end. Secure is enabled outside local HTTP development. Both frontend clients
+long as the account's session on the chain, at most 15 minutes, and
+`SessionView.expiresAt` says when it ends. No request extends a session. A
+restart of the API ends every session; a logout ends one, and a password change
+ends the account's other ones. A route that needs a session answers 401
+`session_expired` to a cookie whose session ended, and an open `/api/events`
+stream closes; the user logs in again. When the session ends by time the browser
+usually drops the cookie with it, so the answer is then 401 `invalid_credentials`, as
+it is without a cookie: compare the time with `expiresAt`. A wrong
+`currentPassword` and a passkey ceremony that was used or has expired answer
+401 `invalid_credentials` too. Secure is enabled outside local HTTP development. Both frontend clients
 send `credentials: "include"`. Credentialed cross-origin access requires an exact
 allowed Origin. Separate same-site origins work with this cookie policy; unrelated
 cross-site hosting requires an explicit cookie/TLS decision, not relaxed defaults.

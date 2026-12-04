@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `SessionView` has `expiresAt`, when the session ends. A request whose
+  session cookie names a session that ended, or that the API's restart ended,
+  is answered 401 `session_expired`; without a session cookie it is still
+  `invalid_credentials`.
 - An operation refused because its account's session had ended, when it was
   to be signed or sent, ends `Rejected` with `errorCode` `session_expired`.
   It was `signing_rejected` or `provider_rejected`, which now name other

@@ -24,6 +24,7 @@ SESSION = {
     "displayName": "Browser fixture",
     "csrfToken": CSRF,
     "isAdmin": False,
+    "expiresAt": 1767225600,
 }
 
 DRIVER = r"""

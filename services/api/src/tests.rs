@@ -906,10 +906,85 @@ async fn http_auth_cors_csrf_password_and_typed_commands() -> TestResult {
     );
     let response = client
         .get(format!("{}/api/auth/session", adapter.url))
-        .header(header::COOKIE, second_cookie)
+        .header(header::COOKIE, &second_cookie)
         .send()
         .await?;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    // A cookie of a session that ended says so; so does any well-formed
+    // cookie that names no session, and no cookie is a missing credential.
+    let code = |response: reqwest::Response| async move {
+        Ok::<_, Box<dyn std::error::Error>>((
+            response.status(),
+            response.json::<ApiError>().await?.code,
+        ))
+    };
+    let unknown = format!("digesta_session=0x{}", "ab".repeat(32));
+    for (cookie, expected) in [
+        (Some(second_cookie.as_str()), "session_expired"),
+        (Some(unknown.as_str()), "session_expired"),
+        (None, "invalid_credentials"),
+    ] {
+        let mut request = client.get(format!("{}/api/auth/session", adapter.url));
+        if let Some(cookie) = cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+        assert_eq!(
+            code(request.send().await?).await?,
+            (StatusCode::UNAUTHORIZED, expected.to_owned())
+        );
+    }
+    // A login's answer says when its session ends, as stored, and so does
+    // the session's read.
+    let response = auth::login(
+        &app,
+        LoginRequest {
+            username: "alice".into(),
+            password: "new-independent-password-123".into(),
+        },
+    )
+    .await?;
+    let login_cookie = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .ok_or("missing cookie")?
+        .to_str()?
+        .split(';')
+        .next()
+        .ok_or("missing cookie")?
+        .to_owned();
+    let token = login_cookie
+        .strip_prefix("digesta_session=")
+        .ok_or("missing token")?;
+    let token_hash = crate::state::hash(token.as_bytes()).to_vec();
+    let answered: SessionView =
+        serde_json::from_slice(&axum::body::to_bytes(response.into_body(), usize::MAX).await?)?;
+    let stored: i64 = sqlx::query_scalar("SELECT expires_at FROM sessions WHERE token_hash=$1")
+        .bind(&token_hash)
+        .fetch_one(&app.db)
+        .await?;
+    assert_eq!(answered.expires_at.get(), u64::try_from(stored)?);
+    let read = client
+        .get(format!("{}/api/auth/session", adapter.url))
+        .header(header::COOKIE, &login_cookie)
+        .send()
+        .await?
+        .json::<SessionView>()
+        .await?;
+    assert_eq!(read.expires_at, answered.expires_at);
+    // Past its end, the session's cookie is answered session_expired.
+    sqlx::query("UPDATE sessions SET expires_at=0 WHERE token_hash=$1")
+        .bind(&token_hash)
+        .execute(&app.db)
+        .await?;
+    let ended = client
+        .get(format!("{}/api/auth/session", adapter.url))
+        .header(header::COOKIE, &login_cookie)
+        .send()
+        .await?;
+    assert_eq!(
+        code(ended).await?,
+        (StatusCode::UNAUTHORIZED, "session_expired".to_owned())
+    );
     auth::logout(&app, &user).await?;
     assert!(
         auth::authenticate_hash(&app, user.token_hash)
