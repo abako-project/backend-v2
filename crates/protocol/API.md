@@ -77,7 +77,8 @@ adapter, but clients needing retry safety should always supply one.
 | POST /api/auth/passkeys/register/verify | Ceremony ID and credential | 201 after challenge verification |
 | GET /api/auth/passkeys | — | Own credential references |
 | POST /api/auth/passkeys/{credentialId}/remove | `{"currentPassword":"..."}` | 204 after reauthentication |
-| POST /api/auth/passkeys/login/verify | Ceremony ID and assertion | SessionView; login/options is not yet exposed |
+| POST /api/auth/passkeys/login/options | `{"username":"..."}` | WebAuthn request options and a ceremony ID, for the passkey registered last; 401 for an unknown username and for an account without a passkey |
+| POST /api/auth/passkeys/login/verify | Ceremony ID and assertion | 200 SessionView |
 | GET /api/profiles/me | — | Own full ProfilesView from adapter PostgreSQL |
 | PUT /api/profiles/me | Tagged `{"section":"client","profile":{...}}` or `section: "worker"` | Replace only that descriptive profile section; returns full ProfilesView |
 | GET /api/profiles/{principalId} | — | PublicProfilesView without email, department or session data; no login |
@@ -148,9 +149,10 @@ The public request never selects a privileged wallet or spoofed origin.
 The direct task routes resolve project ownership from provider state and apply the
 same authorization as the project-nested aliases. Profile writes are adapter-local
 PostgreSQL updates and return directly, not a signed provider operation. Bramp
-and skill-request mutations use the signed 202 operation flow. Passkey credential
-management is adapter-local PostgreSQL state, not a provider command. The
-passkey login/options route remains blocked by the username/email policy decision.
+and skill-request mutations use the signed 202 operation flow. A passkey is a
+device of the user's account on the chain, added and removed with the password:
+its routes answer directly, not through a 202 operation. A login with a passkey
+starts at `login/options` with the username and uses the passkey registered last.
 
 Planning and proposal read models expose a provider-owned `revision`. Acceptance
 bodies are `{"expectedRevision":7}`: planning accept and accept-delivery use the
@@ -182,7 +184,10 @@ dispute reads are public;
 every other route requires a session.
 
 The cookie is `digesta_session`, HttpOnly, SameSite=Lax, Path=/api. It lasts as
-long as the account's session on the chain, at most 15 minutes. Secure is enabled outside local HTTP development. Both frontend clients
+long as the account's session on the chain, at most 15 minutes, and a restart
+of the API ends every session. Nothing renews a session: a route that needs
+one then answers 401 `invalid_credentials`, the code of a wrong password too,
+and the user logs in again. Secure is enabled outside local HTTP development. Both frontend clients
 send `credentials: "include"`. Credentialed cross-origin access requires an exact
 allowed Origin. Separate same-site origins work with this cookie policy; unrelated
 cross-site hosting requires an explicit cookie/TLS decision, not relaxed defaults.
@@ -219,6 +224,22 @@ send a fresh business operation meanwhile. A finalized receipt still needs its e
 outcome checked. Revisions, cursors and timestamps are u64 JSON integers; clients
 must preserve exact integers rather than round values above JavaScript's safe
 integer range. Money is always an exact decimal string.
+
+An operation that ends `Rejected` or `Expired` did not run, and its `errorCode`
+says why. The same `Idempotency-Key` with the same body answers with that
+operation again: to try again, send the action with a new key.
+
+| `errorCode` | Status | Why |
+|---|---|---|
+| `signing_rejected` | `Rejected` | The account had no session when the call was to be signed: the session ended, or the API restarted. Log in again first |
+| `provider_rejected` | `Rejected` | The call was refused when it was sent: by then the account's session had ended, or the call had expired |
+| `expired` | `Expired` | The call was not sent within five minutes, for example behind an earlier operation of the account that had not settled |
+| `skill_name_exists` | `Rejected` | The catalog already has a skill of that name |
+| `provider_instance_changed` | `Rejected` | The marketplace's data was replaced after the request. After a submission the status is `OutcomeUnknown` instead |
+| an HTTP error's code, such as `dependency_unavailable` | `Rejected` | The API failed five times to prepare the call |
+
+A call the contracts refuse is different: its operation ends `Finalized`, with
+a receipt whose `outcome` is `Failed` and carries the refusal's code.
 
 SSE uses event name `notification`, `id` equal to `notificationId`, and JSON
 `NotificationView` in `data`. Native EventSource uses `withCredentials: true` for
