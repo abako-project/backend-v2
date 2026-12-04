@@ -439,13 +439,49 @@ pub(super) async fn remove(
     .fetch_optional(&app.db)
     .await?
     .ok_or(Error::NotFound)?;
+    // The removal runs to its end whoever waits for it.
+    let work = withdraw(
+        app.db.clone(),
+        chain.clone(),
+        username,
+        admin,
+        principal.clone(),
+        credential_ref,
+        credential_id,
+        session.token_hash.to_vec(),
+    );
+    tokio::spawn(async move {
+        let removed = work.await;
+        if let Err(error) = &removed {
+            tracing::warn!(?error, "a passkey removal did not complete");
+        }
+        removed
+    })
+    .await??;
+    app.audit(Some(&principal), None, "passkey_removed", "ok")
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Remove the passkey `credential_ref` from the chain and the account. The
+/// sessions it opened end with it, but the one that asked, `keep`, whose user
+/// has just given the password, stays.
+#[allow(clippy::too_many_arguments)]
+async fn withdraw(
+    db: sqlx::PgPool,
+    chain: Chain,
+    username: String,
+    admin: Key,
+    principal: String,
+    credential_ref: String,
+    credential_id: Vec<u8>,
+    keep: Vec<u8>,
+) -> Result<(), Error> {
     chain
         .remove_device(&username, &admin, passkey_device(&credential_id))
         .await
         .map_err(chain_error)?;
-    // The sessions the passkey opened end with it, but the one that asked,
-    // whose user has just given the password, stays.
-    let mut transaction = app.db.begin().await?;
+    let mut transaction = db.begin().await?;
     sqlx::query("SELECT 1 FROM principals WHERE principal_id = $1 FOR UPDATE")
         .bind(&principal)
         .execute(&mut *transaction)
@@ -453,7 +489,7 @@ pub(super) async fn remove(
     sqlx::query(
         "UPDATE sessions SET passkey_ref = NULL WHERE token_hash = $1 AND passkey_ref = $2",
     )
-    .bind(session.token_hash.to_vec())
+    .bind(keep)
     .bind(&credential_ref)
     .execute(&mut *transaction)
     .await?;
@@ -463,9 +499,7 @@ pub(super) async fn remove(
         .execute(&mut *transaction)
         .await?;
     transaction.commit().await?;
-    app.audit(Some(&principal), None, "passkey_removed", "ok")
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 pub(super) async fn login_options(
@@ -550,7 +584,8 @@ pub(super) async fn login_verify(
         account_id: account,
         lifecycle: WalletLifecycle::Active,
     };
+    let session = create_passkey_session(app, principal, wallet, &passkey).await?;
     app.audit(Some(&principal.to_string()), None, "passkey_login", "ok")
         .await?;
-    create_passkey_session(app, principal, wallet, &passkey).await
+    Ok(session)
 }

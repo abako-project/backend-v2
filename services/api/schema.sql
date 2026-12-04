@@ -142,6 +142,7 @@ CREATE TABLE sessions (
     -- The passkey that opened the session, which ends with it.
     passkey_ref TEXT REFERENCES passkey_credentials(credential_ref) ON DELETE CASCADE
 );
+CREATE INDEX sessions_passkey ON sessions(passkey_ref);
 
 CREATE TABLE passkey_ceremonies (
     ceremony_id TEXT PRIMARY KEY,

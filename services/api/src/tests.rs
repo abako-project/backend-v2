@@ -1191,6 +1191,43 @@ async fn an_unanswered_submission_ends_in_its_receipt_or_a_refusal() -> TestResu
 }
 
 #[tokio::test]
+async fn a_passkey_session_ends_with_its_passkey() -> TestResult {
+    let internal = Server::start(internal(fake()?)).await?;
+    let app = app(&internal).await?;
+    let (alice, _) = register(&app, "alice").await?;
+    sqlx::query("INSERT INTO passkey_credentials(credential_ref, credential_id, principal_id, passkey_json, created_at) SELECT 'a-passkey', '\\x0102'::bytea, principal_id, '{}', 0 FROM principals WHERE username = 'alice'")
+        .execute(&app.db)
+        .await?;
+    let wallet = WalletView {
+        wallet_id: alice.wallet,
+        principal_id: Some(alice.view.principal_id),
+        account_id: alice.view.account_id,
+        lifecycle: WalletLifecycle::Active,
+    };
+    // A passkey that is not the account's opens nothing.
+    assert!(matches!(
+        auth::create_passkey_session(&app, alice.view.principal_id, wallet.clone(), "another")
+            .await,
+        Err(Error::Unauthorized)
+    ));
+    let response =
+        auth::create_passkey_session(&app, alice.view.principal_id, wallet, "a-passkey").await?;
+    let (with_passkey, _) = session_of(&app, &response).await?;
+    sqlx::query("DELETE FROM passkey_credentials WHERE credential_ref = 'a-passkey'")
+        .execute(&app.db)
+        .await?;
+    assert!(
+        auth::authenticate_hash(&app, with_passkey.token_hash)
+            .await
+            .is_err()
+    );
+    // The password's session stays.
+    auth::authenticate_hash(&app, alice.token_hash).await?;
+    internal.finish().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_stopped_chain_ends_the_watch_with_an_error() -> TestResult {
     let internal = Server::start(internal(fake()?)).await?;
     let app = app(&internal).await?;
@@ -2449,6 +2486,18 @@ async fn on_a_fork_a_passkey_logs_in_and_its_session_signs() -> TestResult {
         .send()
         .await?;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    // The session it opened ended with it; the one that removed it stays.
+    for (session_cookie, status) in [
+        (&passkey_cookie, StatusCode::UNAUTHORIZED),
+        (&cookie, StatusCode::OK),
+    ] {
+        let response = client
+            .get(url("/api/auth/session"))
+            .header(header::COOKIE, session_cookie)
+            .send()
+            .await?;
+        assert_eq!(response.status(), status);
+    }
     let response = client
         .post(url("/api/auth/passkeys/login/options"))
         .header(header::ORIGIN, ORIGIN)

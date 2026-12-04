@@ -792,10 +792,11 @@ def exercise_auxiliary(base, admin_password, api):
     newer_session.request("GET", "/api/auth/session", expected=401)
     for other in (owner, with_passkey, older_session):
         other.request("GET", "/api/auth/session")
-    remove_the_passkey(base, owner, usernames[0], password, passkey_id)
-    for ended in (with_passkey, older_session):
-        ended.request("GET", "/api/auth/session", expected=401)
-    owner.request("GET", "/api/auth/session")
+    # Asked by a session the passkey opened, the removal keeps that session.
+    remove_the_passkey(base, older_session, usernames[0], password, passkey_id)
+    with_passkey.request("GET", "/api/auth/session", expected=401)
+    for other in (owner, older_session):
+        other.request("GET", "/api/auth/session")
     exercise_catalog(admin, worker, outsider)
 
 
