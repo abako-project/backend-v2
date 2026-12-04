@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `contracts/openapi.json` lists the event kind `CompensationPolicyUpdated`,
+  which the administrator's notification carries after a change of the
+  compensation policy, and gives `actor` and `projectTitle` of
+  `NotificationView` their schemas. No request or response body changes.
 - A write that may have reached the fork without being saved stops the chain
   provider, and the API exits so that its restart resumes the last save.
   The local Compose file and the Quadlet example restart the API.

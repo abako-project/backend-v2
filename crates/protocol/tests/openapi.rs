@@ -1,5 +1,6 @@
 //! Public `OpenAPI` references, authentication boundaries, and Rust DTO examples.
 
+use parity_scale_codec::Decode;
 use protocol::*;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -227,5 +228,83 @@ fn approvals_privacy_and_sse_use_the_correct_public_contracts()
     let notification: NotificationView = serde_json::from_str(data)?;
     assert_eq!(notification.notification_id, 1);
     assert_eq!(notification.read_at, None);
+    Ok(())
+}
+
+/// The names of an enum's variants in the order of their indices.
+fn variants<T: Decode + Serialize>() -> Result<Value, serde_json::Error> {
+    (0..=u8::MAX)
+        .filter_map(|index| T::decode(&mut &[index][..]).ok())
+        .map(serde_json::to_value)
+        .collect()
+}
+
+#[test]
+fn the_document_and_the_wire_enums_list_the_same_values() -> Result<(), Box<dyn std::error::Error>>
+{
+    let doc = document()?;
+    let schemas = &doc["components"]["schemas"];
+    // A client that validates against the document refuses a value the
+    // document does not list. The order is that of the indices, by which the
+    // contracts name an event's kind.
+    let enums = [
+        ("WorkerMode", variants::<WorkerMode>()?),
+        ("ProposalStatus", variants::<ProposalStatus>()?),
+        ("MilestoneStatus", variants::<MilestoneStatus>()?),
+        ("PlanningStatus", variants::<PlanningStatus>()?),
+        ("TaskType", variants::<TaskType>()?),
+        ("TaskPriority", variants::<TaskPriority>()?),
+        ("TaskStatus", variants::<TaskStatus>()?),
+        ("CatalogKind", variants::<CatalogKind>()?),
+        ("SkillRequestDecision", variants::<SkillRequestDecision>()?),
+        (
+            "ProviderOperationStatus",
+            variants::<ProviderOperationStatus>()?,
+        ),
+        ("DomainEventKind", variants::<DomainEventKind>()?),
+        ("TaskEventSource", variants::<TaskEventSource>()?),
+        ("TaskEventKind", variants::<TaskEventKind>()?),
+    ];
+    for (name, wire) in &enums {
+        assert_eq!(&schemas[*name]["enum"], wire, "{name}");
+    }
+    // None of the document's enum schemas is left out above.
+    let documented: BTreeSet<&str> = schemas
+        .as_object()
+        .ok_or("the document has no schemas")?
+        .iter()
+        .filter(|(_, schema)| schema.get("enum").is_some())
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(
+        documented,
+        enums.iter().map(|(name, _)| *name).collect(),
+        "an enum schema is not compared above"
+    );
+    // A skill request's status has no schema of its own.
+    assert_eq!(
+        schemas["SkillRequestView"]["properties"]["status"]["enum"],
+        variants::<SkillRequestStatus>()?
+    );
+    Ok(())
+}
+
+#[test]
+fn every_property_has_a_schema() -> Result<(), serde_json::Error> {
+    fn check(value: &Value) {
+        match value {
+            Value::Object(object) => {
+                if let Some(Value::Object(properties)) = object.get("properties") {
+                    for (name, schema) in properties {
+                        assert!(schema.is_object(), "{name} has no schema");
+                    }
+                }
+                object.values().for_each(check);
+            }
+            Value::Array(items) => items.iter().for_each(check),
+            _ => {}
+        }
+    }
+    check(&document()?);
     Ok(())
 }
