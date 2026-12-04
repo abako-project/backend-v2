@@ -239,8 +239,9 @@ the operation ended `Rejected` or `Expired`: it did not run, and its
 
 | `errorCode` | Status | Why |
 |---|---|---|
-| `signing_rejected` | `Rejected` | The account had no session when the call was to be signed: the session ended, or the API restarted. Log in again first |
-| `provider_rejected` | `Rejected` | The call was refused when it was sent, for example because the account's session had ended by then or the API had restarted |
+| `session_expired` | `Rejected` | The account's session had ended when the call was to be signed or sent: it expired, or the API restarted. Log in again, then send the request again with a new key |
+| `provider_rejected` | `Rejected` | The call was refused when it was sent, for another reason than an ended session: for example, sent again after a restart once it had expired |
+| `signing_rejected` | `Rejected` | The call was not signed, for another reason than an ended session. The API does not give it today |
 | `expired` | `Expired` | Its turn did not come within five minutes of the 202, for example behind an earlier operation that had not settled. It shows `Expired` once its turn comes |
 | `skill_name_exists` | `Rejected` | The catalog already has a skill of that name |
 | `provider_instance_changed` | `Rejected` | The marketplace's data was replaced after the request. After a submission the status is `OutcomeUnknown` instead |

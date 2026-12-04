@@ -106,7 +106,7 @@ pub(crate) async fn capture(
         .into_iter()
         .find(|p| p.project_id == project)
         .ok_or(Error::NotFound)?;
-    let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM operations WHERE provider_instance_id=$1 AND task_project_id=$2 AND NOT task_operation AND (status NOT IN ('Finalized','Rejected','Expired') OR (status='Finalized' AND receipt_json IS NULL) OR (possibly_submitted AND (status='Expired' OR (status='Rejected' AND error_code IS DISTINCT FROM 'provider_rejected')))))")
+    let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM operations WHERE provider_instance_id=$1 AND task_project_id=$2 AND NOT task_operation AND (status NOT IN ('Finalized','Rejected','Expired') OR (status='Finalized' AND receipt_json IS NULL) OR (possibly_submitted AND (status='Expired' OR (status='Rejected' AND COALESCE(error_code,'') NOT IN ('provider_rejected','session_expired'))))))")
         .bind(generation.to_string()).bind(project.to_string()).fetch_one(&mut *connection).await?;
     if pending {
         return Err(Error::Conflict("task_core_pending"));
@@ -161,7 +161,9 @@ pub(crate) async fn complete(
         }
         "Rejected"
             if !row.try_get::<bool, _>("possibly_submitted")?
-                || row.try_get::<Option<&str>, _>("error_code")? == Some("provider_rejected") =>
+                || crate::operations::refused_by_provider(
+                    row.try_get::<Option<&str>, _>("error_code")?,
+                ) =>
         {
             "Released"
         }

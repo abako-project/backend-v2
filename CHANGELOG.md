@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- An operation refused because its account's session had ended, when it was
+  to be signed or sent, ends `Rejected` with `errorCode` `session_expired`.
+  It was `signing_rejected` or `provider_rejected`, which now name other
+  refusals only.
 - `contracts/openapi.json` lists the event kind `CompensationPolicyUpdated`,
   which the administrator's notification carries after a change of the
   compensation policy, and gives `actor` and `projectTitle` of
