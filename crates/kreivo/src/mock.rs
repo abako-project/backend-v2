@@ -7,10 +7,7 @@
 
 use std::path::PathBuf;
 
-use blake2::{
-    Blake2b, Digest,
-    digest::consts::{U16, U32},
-};
+use blake2::{Blake2b, Digest, digest::consts::U16};
 use parity_scale_codec::{Decode, Encode};
 use protocol::AccountId32;
 use sube::fork::{Diff, SharedFork};
@@ -115,8 +112,7 @@ impl Mock<'_> {
         self.0
             .run(async move |state| {
                 // The name pallet-pass gives the removal it schedules.
-                let name: [u8; 32] =
-                    Blake2b::<U32>::digest(("remove_session_key", key.as_bytes()).encode()).into();
+                let name = pass::session::removal_task_name(key.into_bytes());
                 let call = state.sube.prepare_call(
                     "scheduler/cancel_named",
                     &DynValue::obj(&[("id", DynValue::from(name))]),
@@ -131,9 +127,10 @@ impl Mock<'_> {
     pub async fn end_session(&self, key: AccountId32) -> Result<()> {
         self.0
             .run(async move |state| {
-                let call = state.sube.prepare_call(
-                    "pass/remove_session_key",
-                    &DynValue::obj(&[("session_key", DynValue::from(key.into_bytes()))]),
+                let call = pass::session::prepare_remove_session_key(
+                    state.sube.metadata(),
+                    &state.pass,
+                    key.into_bytes(),
                 )?;
                 state.root(&call.bytes)
             })
@@ -145,17 +142,11 @@ impl Mock<'_> {
         self.0
             .run(async move |state| {
                 let fork = state.fork()?;
-                let metadata = state.sube.metadata();
-                let pass = metadata
-                    .pallet_by_name(&state.pass.pallet)
-                    .ok_or_else(|| Error::Decode("no Pass pallet".into()))?;
-                let key = StorageKey::build_with_registry(
-                    &metadata.registry,
-                    pass,
-                    "Devices",
-                    &[hex0x(account.as_bytes()), hex0x(device.as_bytes())],
-                )?
-                .key();
+                let key = pass::workflow::device_key(
+                    state.sube.metadata(),
+                    pass::Account(account.into_bytes()),
+                    pass::DeviceId(device.into_bytes()),
+                )?;
                 let fork = fork.borrow();
                 Ok(fork.storage(fork.head_index(), None, &key).is_some())
             })

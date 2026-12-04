@@ -8,18 +8,12 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use kreivo::{PasskeyAssertion, PasskeyRegistration};
+use pass::webauthn::AttestationResponse;
 use serde::Deserialize;
-use serde_cbor_2::Value;
 use sha2::{Digest, Sha256};
 
 use crate::{Error, transport};
 
-/// The start of a DER `SubjectPublicKeyInfo` for a P-256 key: the algorithm
-/// (id-ecPublicKey, prime256v1) and the header of the 65-byte point.
-const P256_SPKI: [u8; 26] = [
-    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
-    0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
-];
 /// Authenticator data flags: user present, user verified, attested credential.
 const USER_PRESENT: u8 = 0x01;
 const USER_VERIFIED: u8 = 0x04;
@@ -110,40 +104,6 @@ fn authenticator_data(data: &[u8], party: &RelyingParty) -> Result<u8, Error> {
     Ok(*flags)
 }
 
-/// The credential ID and DER public key attested in `data`.
-fn attested_credential(data: &[u8]) -> Result<(Vec<u8>, Vec<u8>), Error> {
-    // rpIdHash (32) | flags (1) | signCount (4) | aaguid (16) | len (2) | id | key
-    let rest = data.get(53..).ok_or_else(refused)?;
-    let (length, rest) = rest.split_first_chunk::<2>().ok_or_else(refused)?;
-    let length = usize::from(u16::from_be_bytes(*length));
-    require(rest.len() > length)?;
-    let (credential_id, cose) = rest.split_at(length);
-    // The COSE key may be followed by extension data.
-    let key = serde_cbor_2::Deserializer::from_slice(cose)
-        .into_iter::<Value>()
-        .next()
-        .ok_or_else(refused)?
-        .map_err(|_| refused())?;
-    let Value::Map(key) = key else {
-        return Err(refused());
-    };
-    let integer = |label: i128| match key.get(&Value::Integer(label)) {
-        Some(Value::Integer(value)) => Some(*value),
-        _ => None,
-    };
-    let coordinate = |label: i128| match key.get(&Value::Integer(label)) {
-        Some(Value::Bytes(bytes)) if bytes.len() == 32 => Some(bytes.as_slice()),
-        _ => None,
-    };
-    // kty EC2 (2), alg ES256 (-7), crv P-256 (1): the only key the chain takes.
-    require(integer(1) == Some(2) && integer(3) == Some(-7) && integer(-1) == Some(1))?;
-    let (Some(x), Some(y)) = (coordinate(-2), coordinate(-3)) else {
-        return Err(refused());
-    };
-    let public_key = [&P256_SPKI[..], &[0x04], x, y].concat();
-    Ok((credential_id.to_vec(), public_key))
-}
-
 /// Check a new passkey's answer to `challenge` and take from it what the
 /// chain registers.
 ///
@@ -161,21 +121,17 @@ pub fn registration(
         challenge,
         party,
     )?;
-    let object: Value =
-        serde_cbor_2::from_slice(&created.attestation_object).map_err(|_| refused())?;
-    let Value::Map(object) = object else {
-        return Err(refused());
-    };
-    let Some(Value::Bytes(data)) = object.get(&Value::Text("authData".into())) else {
-        return Err(refused());
-    };
-    require(authenticator_data(data, party)? & ATTESTED != 0)?;
-    let (credential_id, public_key) = attested_credential(data)?;
+    let attested = AttestationResponse::from_attestation_object(
+        &created.attestation_object,
+        created.client_data_json.clone(),
+    )
+    .map_err(|_| refused())?;
+    require(authenticator_data(&attested.authenticator_data, party)? & ATTESTED != 0)?;
     Ok(PasskeyRegistration {
-        credential_id,
-        authenticator_data: data.clone(),
-        client_data: created.client_data_json.clone(),
-        public_key,
+        credential_id: attested.credential_id,
+        authenticator_data: attested.authenticator_data,
+        client_data: attested.client_data,
+        public_key: attested.public_key,
     })
 }
 
