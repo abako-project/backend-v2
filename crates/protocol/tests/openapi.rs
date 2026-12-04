@@ -1,5 +1,6 @@
 //! Public `OpenAPI` references, authentication boundaries, and Rust DTO examples.
 
+use parity_scale_codec::Decode;
 use protocol::*;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -227,5 +228,40 @@ fn approvals_privacy_and_sse_use_the_correct_public_contracts()
     let notification: NotificationView = serde_json::from_str(data)?;
     assert_eq!(notification.notification_id, 1);
     assert_eq!(notification.read_at, None);
+    Ok(())
+}
+
+/// The names of an enum's variants in order: what its indices decode to.
+fn variants<T: Decode + Serialize>() -> Result<Value, serde_json::Error> {
+    (0..=u8::MAX)
+        .map_while(|index| T::decode(&mut &[index][..]).ok())
+        .map(serde_json::to_value)
+        .collect()
+}
+
+#[test]
+fn enums_list_every_value_the_api_sends() -> Result<(), Box<dyn std::error::Error>> {
+    let doc = document()?;
+    // A client that validates a value against the document refuses one the
+    // document does not list, and the contracts choose an event's kind by
+    // its index.
+    for (name, sent) in [
+        ("WorkerMode", variants::<WorkerMode>()?),
+        ("ProposalStatus", variants::<ProposalStatus>()?),
+        ("MilestoneStatus", variants::<MilestoneStatus>()?),
+        ("PlanningStatus", variants::<PlanningStatus>()?),
+        ("TaskType", variants::<TaskType>()?),
+        ("TaskPriority", variants::<TaskPriority>()?),
+        ("TaskStatus", variants::<TaskStatus>()?),
+        ("CatalogKind", variants::<CatalogKind>()?),
+        ("SkillRequestDecision", variants::<SkillRequestDecision>()?),
+        (
+            "ProviderOperationStatus",
+            variants::<ProviderOperationStatus>()?,
+        ),
+        ("DomainEventKind", variants::<DomainEventKind>()?),
+    ] {
+        assert_eq!(doc["components"]["schemas"][name]["enum"], sent, "{name}");
+    }
     Ok(())
 }
