@@ -13,6 +13,7 @@ fork = ["kreivo/fork"]
 [dependencies]
 protocol.workspace = true
 kreivo.workspace = true
+pass = { workspace = true, features = ["webauthn-attestation"] }
 axum.workspace = true
 tokio.workspace = true
 serde.workspace = true
@@ -24,7 +25,6 @@ parity-scale-codec.workspace = true
 tracing.workspace = true
 zeroize.workspace = true
 sha2.workspace = true
-serde_cbor_2.workspace = true
 base64.workspace = true
 
 [dev-dependencies]

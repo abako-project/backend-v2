@@ -327,19 +327,14 @@ impl State {
         new: &DeviceKey,
     ) -> Result<SessionRequest> {
         let attestation = self.attestation(enrollment, new)?;
-        let add = pass::workflow::prepare_add_device(
+        let batch = pass::workflow::prepare_replace_device(
             self.sube.metadata(),
             &self.pass,
             &attestation,
             &DeviceFilter::Admin,
             true,
-        )?;
-        let remove = pass::workflow::prepare_remove_device(
-            self.sube.metadata(),
-            &self.pass,
             DeviceId(old.into_bytes()),
         )?;
-        let batch = self.sube.prepare_batch_all(&[add, remove])?;
         self.device_request(SUBSTRATE_KEY, enrollment.user, old, new.public, batch)
             .await
     }

@@ -39,7 +39,7 @@ warns about unmaintained crates:
 locked but not compiled. Advisories are fetched when the check runs: one
 published after a merge fails the next run, of a pull request or of a release.
 
-The `kreivo` crate ([Kreivo backend](https://github.com/digesta-project/digesta-backend-v2/issues/46)) adds `sube`, `pass` and `libwallet` from the virto-sdk Git repository at a pinned
+The `kreivo` crate ([Kreivo backend](https://github.com/digesta-project/digesta-backend-v2/issues/46)) adds `sube`, `pass` and `libwallet`, and `chain-provider` adds `pass`, from the virto-sdk Git repository at a pinned
 revision. They and `scale-serialization` are GPL-3.0-or-later, and
 `deny.toml` allows that license for those crates by name, with `sube-fork` and
 `smoldot` under the crate's `fork` feature. The API links the crate with `fork`
