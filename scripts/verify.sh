@@ -32,6 +32,8 @@ case "${1:-app}" in
     export KREIVO_FORK_SNAPSHOT="$caught_up/kreivo.snap"
     cargo test -p kreivo --all-features --release --locked -- --include-ignored
     cargo test -p chain-provider --features fork --release --locked -- --include-ignored
+    # Cargo builds a package's examples with its tests: this leaves the
+    # soft_passkey example, the scenarios' passkey, beside the API.
     python3 scripts/test_postgres.py cargo test -p api --release --locked -- --ignored on_a_fork
     cargo build -p api --release --locked
     target_dir="$(cargo metadata --no-deps --format-version 1 --locked | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"

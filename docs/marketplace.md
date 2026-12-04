@@ -253,6 +253,7 @@ No API exists to resolve or unlock the case.
 
 ```sh
 cargo build -p api --release --locked
+cargo test -p api --release --locked --no-run
 python3 scripts/poc-e2e.py --binaries target/release --kreivo-snapshot /path/to/kreivo.snap
 ```
 
@@ -260,7 +261,9 @@ The script requires PostgreSQL's `initdb`, `pg_ctl` and `psql` commands and a
 snapshot of Kreivo (see [verification](../ci/README.md#on-a-fork-of-kreivo)). It
 starts a disposable PostgreSQL instance and the API on a fork, then runs the
 single-milestone happy path, the four-milestone 5/3/4/2 path, the dispute
-branch and auxiliary profile/Bramp/catalog checks. It also scans the API's log
+branch and auxiliary profile/Bramp/catalog checks, the Bramp ones after a
+login with a passkey: a software one, the `soft_passkey` example that the
+second command builds with the API's tests. It also scans the API's log
 for generated secret markers. It is a backend E2E, not a browser E2E or a
 live-chain test.
 

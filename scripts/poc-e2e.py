@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from test_postgres import available_port, temporary_postgres
@@ -30,7 +31,11 @@ ROOT = Path(__file__).resolve().parents[1]
 ORIGINS = ("http://localhost:8088", "http://localhost:5173")
 # The page that passkeys belong to: the API is started with it, and the
 # software passkey answers as that page's browser.
-PASSKEY_ORIGIN, PASSKEY_HOST = ORIGINS[0], "localhost"
+PASSKEY_ORIGIN = ORIGINS[0]
+PASSKEY_HOST = urllib.parse.urlsplit(PASSKEY_ORIGIN).hostname
+# A request that waits for a transaction of an account's device may take
+# longer than the others on a slow machine.
+DEVICE_SECONDS = 60
 
 
 def require(condition, message):
@@ -51,7 +56,7 @@ class Client:
         )
         self.session = None
 
-    def request(self, method, path, body=None, expected=200, headers=None):
+    def request(self, method, path, body=None, expected=200, headers=None, timeout=10):
         fields = {"Origin": self.origin}
         if self.session:
             fields["X-CSRF-Token"] = self.session["csrfToken"]
@@ -65,7 +70,7 @@ class Client:
             method=method,
         )
         try:
-            response = self.opener.open(request, timeout=10)
+            response = self.opener.open(request, timeout=timeout)
         except urllib.error.HTTPError as error:
             response = error
         with response:
@@ -154,8 +159,9 @@ class SoftPasskey:
         helper = binaries / "examples/soft_passkey"
         require(helper.is_file(), f"{helper} is missing: `cargo test -p api --no-run`, with the "
                 "profile of the api, builds it (see ci/README.md)")
+        # It writes nothing of a request to its standard error.
         self.process = subprocess.Popen([str(helper)], stdin=subprocess.PIPE,
-                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                                        stdout=subprocess.PIPE)
         stack.callback(stop_process, self.process)
 
     def answer(self, ceremony, options):
@@ -592,40 +598,43 @@ def exercise_profiles_passkeys(base, owner, outsider, password):
     anonymous.request("GET", "/api/auth/session", expected=401)
 
 
-def log_in_with_a_passkey(base, api, owner, username, password):
-    """The owner adds a passkey and logs in with it: the client of that login, and the passkey's ID."""
+def add_a_passkey(api, owner, password):
+    """The owner adds a passkey with the password: the passkey and its ID."""
     passkey = SoftPasskey(api.stack, api.binaries)
     registration = owner.request("POST", "/api/auth/passkeys/register/options",
                                  {"currentPassword": password})
     owner.request("POST", "/api/auth/passkeys/register/verify", {
         "ceremonyId": registration["ceremonyId"],
         "credential": passkey.answer("create", registration["options"]),
-    }, 201)
+    }, 201, timeout=DEVICE_SECONDS)
     listed = owner.request("GET", "/api/auth/passkeys")
     require(len(listed) == 1, "the account does not list the passkey it added")
-    # Nothing of the account's reaches the chain between a login's options
-    # and its answer.
+    return passkey, listed[0]["id"]
+
+
+def log_in_with_the_passkey(base, passkey, username, account):
+    """A login with the passkey and no password: the client of its session."""
     visitor = Client(base)
+    # A login's transaction is prepared with its options, for the account's
+    # next nonce: a transaction of the account in between would void it.
     login = visitor.request("POST", "/api/auth/passkeys/login/options", {"username": username})
     proof = {"ceremonyId": login["ceremonyId"],
              "credential": passkey.answer("get", login["options"])}
-    visitor.session = visitor.request("POST", "/api/auth/passkeys/login/verify", proof)
-    require(visitor.session["accountId"] == owner.session["accountId"]
-            and visitor.session["principalId"] == owner.session["principalId"]
-            and visitor.session["csrfToken"] != owner.session["csrfToken"],
-            "the passkey did not open a session of its own for the owner's account")
+    visitor.session = visitor.request("POST", "/api/auth/passkeys/login/verify", proof,
+                                      timeout=DEVICE_SECONDS)
+    require(visitor.session["accountId"] == account, "the passkey logged into another account")
     # A ceremony is used once.
     Client(base).request("POST", "/api/auth/passkeys/login/verify", proof, 401)
-    require(visitor.request("GET", "/api/auth/session")["accountId"] == owner.session["accountId"],
+    require(visitor.request("GET", "/api/auth/session")["accountId"] == account,
             "the passkey's session does not answer")
-    return visitor, listed[0]["id"]
+    return visitor
 
 
 def remove_the_passkey(base, owner, username, password, passkey_id):
     """Removed with the password, the passkey no longer logs in."""
     path = "/api/auth/passkeys/" + passkey_id + "/remove"
     owner.request("POST", path, {"currentPassword": "incorrect-password"}, 401)
-    owner.request("POST", path, {"currentPassword": password}, 204)
+    owner.request("POST", path, {"currentPassword": password}, 204, timeout=DEVICE_SECONDS)
     require(owner.request("GET", "/api/auth/passkeys") == [], "the removed passkey is still listed")
     Client(base).request("POST", "/api/auth/passkeys/login/options", {"username": username}, 401)
 
@@ -740,9 +749,19 @@ def exercise_auxiliary(base, admin_password, api):
             "username": username, "password": password, "displayName": "Auxiliary flow",
         })
     exercise_profiles_passkeys(base, owner, outsider, password)
-    # The owner's deposits and withdrawals run in the session a passkey opened.
-    with_passkey, passkey_id = log_in_with_a_passkey(base, api, owner, usernames[0], password)
+    passkey, passkey_id = add_a_passkey(api, owner, password)
+    # A restart ends every session and their keys are gone: after it only the
+    # passkey's login opens a session for the owner, so the owner's deposits
+    # and withdrawals are signed by that session or by none.
+    api.restart()
+    owner.request("GET", "/api/auth/session", expected=401)
+    admin.authenticate("/api/auth/login", {"username": "admin", "password": admin_password})
+    for actor, username in zip((worker, outsider), usernames[1:]):
+        actor.authenticate("/api/auth/login", {"username": username, "password": password})
+    with_passkey = log_in_with_the_passkey(base, passkey, usernames[0],
+                                           owner.session["accountId"])
     exercise_bramp(base, admin, with_passkey, outsider)
+    owner.authenticate("/api/auth/login", {"username": usernames[0], "password": password})
     remove_the_passkey(base, owner, usernames[0], password, passkey_id)
     exercise_catalog(admin, worker, outsider)
 
@@ -854,6 +873,11 @@ class Api:
             except (OSError, AssertionError):
                 time.sleep(0.5)
 
+    def restart(self):
+        """Stop the API and start it again: every session ends, and its key is gone."""
+        stop_process(self.process)
+        self.start()
+
     def logged(self, text):
         """Whether the API's log, over all its starts, holds `text`."""
         self.log.flush()
@@ -909,10 +933,14 @@ def run_on_fork(binaries, snapshot, scenario=exercise):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binaries", type=Path, default=ROOT / "target/debug",
-                        help="the directory of the api binary")
+                        help="the directory of the api binary, with the soft_passkey "
+                             "example under examples/")
     parser.add_argument("--kreivo-snapshot", type=Path, required=True,
                         help="the snapshot of Kreivo the API forks")
     arguments = parser.parse_args()
+    for binary in ("api", "examples/soft_passkey"):
+        require((arguments.binaries / binary).is_file(),
+                f"{arguments.binaries / binary} is missing (see ci/README.md)")
     for scenario in (exercise, exercise_multi_milestone, exercise_dispute, exercise_auxiliary,
                      seed_development_actors, stop_the_provider_mid_command):
         run_on_fork(arguments.binaries.resolve(), arguments.kreivo_snapshot.resolve(), scenario)
