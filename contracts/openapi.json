@@ -8750,8 +8750,22 @@
               }
             ]
           },
-          "actor": null,
-          "projectTitle": null
+          "actor": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NotificationActorView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "projectTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
         },
         "description": "Session-owned notification. Only explicit read mutation sets readAt; fetching or SSE delivery does not. Existing provider event JSON is unchanged. Consumers must also accept the distinct AdapterTask event before task ownership changes; resume/deduplicate both by the outer notificationId.",
         "examples": [
