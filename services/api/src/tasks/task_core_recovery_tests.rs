@@ -193,12 +193,21 @@ async fn missing_task_preimage_prevents_membership_submission() -> TestResult {
 
 #[tokio::test]
 async fn uncertain_core_intents_block_freeze_admission_atomically() -> TestResult {
+    // Either refusal by the provider says the call did not run.
+    for refusal in ["provider_rejected", "session_expired"] {
+        uncertain_core_intents_block_freeze_admission_until(refusal).await?;
+    }
+    Ok(())
+}
+
+async fn uncertain_core_intents_block_freeze_admission_until(refusal: &str) -> TestResult {
     let c = Cohort::new(true).await?;
     let id = c.queue(&c.owner, c.create()).await?;
     step(&c.app).await?;
     for (status, error) in [
         ("Expired", None),
         ("Rejected", Some("provider_unavailable")),
+        ("Rejected", None),
         ("Finalized", None),
     ] {
         sqlx::query("UPDATE operations SET status=$2,possibly_submitted=TRUE,error_code=$3 WHERE operation_id=$1")
@@ -220,8 +229,11 @@ async fn uncertain_core_intents_block_freeze_admission_atomically() -> TestResul
         .await?;
         assert_eq!(counts, (1, 0));
     }
-    sqlx::query("UPDATE operations SET status='Rejected',error_code='provider_rejected' WHERE operation_id=$1")
-        .bind(id.to_string()).execute(&c.app.db).await?;
+    sqlx::query("UPDATE operations SET status='Rejected',error_code=$2 WHERE operation_id=$1")
+        .bind(id.to_string())
+        .bind(refusal)
+        .execute(&c.app.db)
+        .await?;
     operations::enqueue(
         &c.app,
         &c.owner,

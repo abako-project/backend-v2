@@ -247,6 +247,10 @@ struct Fake {
     lose_reply: bool,
     fail_before_execution: bool,
     rejection_status: Option<StatusCode>,
+    /// The code of the provider's refusal; `refused` when unset.
+    refusal_code: Option<&'static str>,
+    /// The wallet refuses to sign, with this code.
+    signing_rejection: Option<&'static str>,
     catalog_requests: Vec<protocol::provider_core::SkillRequestCore>,
     reasons: Vec<protocol::provider_core::ReasonCore>,
     fail_catalog_completion: bool,
@@ -287,6 +291,8 @@ fn fake() -> Result<Arc<Mutex<Fake>>, ContractError> {
         lose_reply: false,
         fail_before_execution: false,
         rejection_status: None,
+        refusal_code: None,
+        signing_rejection: None,
         catalog_requests: vec![],
         reasons: vec![],
         fail_catalog_completion: false,
@@ -399,18 +405,26 @@ async fn sign(
         payload_hash(&request.signable_payload)
     );
     assert_eq!(request.operation_id, call.operation_id);
-    let job = SigningJobView {
-        operation_id: request.operation_id,
-        wallet_id: request.wallet_id,
-        account_id: call.origin,
-        status: SigningJobStatus::Signed,
-        signature: Some(Sr25519Signature::from_bytes([7; 64])),
-        rejection_code: None,
+    let mut fake = fake.lock().await;
+    let job = match fake.signing_rejection {
+        None => SigningJobView {
+            operation_id: request.operation_id,
+            wallet_id: request.wallet_id,
+            account_id: call.origin,
+            status: SigningJobStatus::Signed,
+            signature: Some(Sr25519Signature::from_bytes([7; 64])),
+            rejection_code: None,
+        },
+        Some(code) => SigningJobView {
+            operation_id: request.operation_id,
+            wallet_id: request.wallet_id,
+            account_id: call.origin,
+            status: SigningJobStatus::Rejected,
+            signature: None,
+            rejection_code: Some(code.into()),
+        },
     };
-    fake.lock()
-        .await
-        .jobs
-        .insert(request.operation_id, job.clone());
+    fake.jobs.insert(request.operation_id, job.clone());
     Ok(Json(job))
 }
 async fn submit(
@@ -428,9 +442,10 @@ async fn submit(
         return Ok(Json(receipt).into_response());
     }
     if let Some(status) = fake.rejection_status {
+        let code = fake.refusal_code.unwrap_or("refused");
         return Ok((
             status,
-            Json(serde_json::json!({"code": "refused", "message": "refused"})),
+            Json(serde_json::json!({"code": code, "message": "refused"})),
         )
             .into_response());
     }
@@ -1261,6 +1276,49 @@ async fn an_unanswered_submission_ends_in_its_receipt_or_a_refusal() -> TestResu
     let view = drive(&app, &alice, refused.operation_id).await?;
     assert_eq!(view.status, ProviderOperationStatus::Rejected);
     assert_eq!(view.error_code.as_deref(), Some("provider_rejected"));
+    internal.finish().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_operation_refused_for_an_ended_session_says_so() -> TestResult {
+    let fake = fake()?;
+    let internal = Server::start(internal(fake.clone())).await?;
+    let app = app(&internal).await?;
+    let (alice, _) = register(&app, "alice").await?;
+    // The wallet has no session to sign with.
+    fake.lock().await.signing_rejection = Some("session_expired");
+    let unsigned = operations::enqueue(&app, &alice, create(), None).await?;
+    let view = drive(&app, &alice, unsigned.operation_id).await?;
+    assert_eq!(view.status, ProviderOperationStatus::Rejected);
+    assert_eq!(view.error_code.as_deref(), Some("session_expired"));
+    // Another reason to refuse keeps its general code.
+    fake.lock().await.signing_rejection = Some("other");
+    let other = operations::enqueue(&app, &alice, create(), None).await?;
+    let view = drive(&app, &alice, other.operation_id).await?;
+    assert_eq!(view.error_code.as_deref(), Some("signing_rejected"));
+    // The session ends between signing and sending.
+    {
+        let mut fake = fake.lock().await;
+        fake.signing_rejection = None;
+        fake.rejection_status = Some(StatusCode::BAD_REQUEST);
+        fake.refusal_code = Some("session_expired");
+    }
+    let unsent = operations::enqueue(&app, &alice, create(), None).await?;
+    let view = drive(&app, &alice, unsent.operation_id).await?;
+    assert_eq!(view.status, ProviderOperationStatus::Rejected);
+    assert_eq!(view.error_code.as_deref(), Some("session_expired"));
+    // The account's next operation runs.
+    {
+        let mut fake = fake.lock().await;
+        fake.rejection_status = None;
+        fake.refusal_code = None;
+    }
+    let next = operations::enqueue(&app, &alice, create(), None).await?;
+    assert_eq!(
+        drive(&app, &alice, next.operation_id).await?.status,
+        ProviderOperationStatus::Finalized
+    );
     internal.finish().await?;
     Ok(())
 }
