@@ -276,7 +276,11 @@ fn the_document_and_the_wire_enums_list_the_same_values() -> Result<(), Box<dyn 
         .filter(|(_, schema)| schema.get("enum").is_some())
         .map(|(name, _)| name.as_str())
         .collect();
-    assert_eq!(documented, enums.iter().map(|(name, _)| *name).collect());
+    assert_eq!(
+        documented,
+        enums.iter().map(|(name, _)| *name).collect(),
+        "an enum schema is not compared above"
+    );
     // A skill request's status has no schema of its own.
     assert_eq!(
         schemas["SkillRequestView"]["properties"]["status"]["enum"],
