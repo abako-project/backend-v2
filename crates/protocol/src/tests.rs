@@ -220,6 +220,7 @@ fn debug_output_never_formats_credentials_or_session_tokens() {
         display_name: "person".into(),
         csrf_token: "secret-marker-csrf".into(),
         is_admin: false,
+        expires_at: UnixSeconds::new(1000),
     };
     assert!(!format!("{session:?}").contains(&session.csrf_token));
 }

@@ -24,6 +24,9 @@ pub(crate) enum Error {
     Invalid,
     #[error("authentication required")]
     Unauthorized,
+    /// A session cookie that names no live session: it ended or never was.
+    #[error("session ended")]
+    SessionEnded,
     #[error("forbidden")]
     Forbidden,
     #[error("resource not found")]
@@ -56,6 +59,7 @@ impl Error {
         match self {
             Self::Invalid => (StatusCode::BAD_REQUEST, "invalid_request"),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "invalid_credentials"),
+            Self::SessionEnded => (StatusCode::UNAUTHORIZED, "session_expired"),
             Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
             Self::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             Self::Conflict(code) => (StatusCode::CONFLICT, code),

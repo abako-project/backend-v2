@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `SessionView` has `expiresAt`, when the session ends. A request whose
+  session cookie names a session that ended, or that the API's restart ended,
+  is answered 401 `session_expired`; without a session cookie it is still
+  `invalid_credentials`.
 - `contracts/openapi.json` lists the event kind `CompensationPolicyUpdated`,
   which the administrator's notification carries after a change of the
   compensation policy, and gives `actor` and `projectTitle` of
