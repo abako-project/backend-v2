@@ -179,8 +179,9 @@ detailed reservations remain internal provider data.
 
 The complete public schema is `contracts/openapi.json`. The adapter serves it at
 `/api/openapi.json` from `OPENAPI_PATH` (default `contracts/openapi.json`).
-Registration, login with a password or a passkey, the schema document, the catalog,
-public profile projections and individual dispute reads are public;
+Registration, login with a password or a passkey, the schema document,
+GET /api/platform, GET /api/catalog, public profile projections and individual
+dispute reads are public;
 every other route requires a session.
 
 The cookie is `digesta_session`, HttpOnly, SameSite=Lax, Path=/api. It lasts as
@@ -231,7 +232,7 @@ integer range. Money is always an exact decimal string.
 
 A request repeated with the same `Idempotency-Key` and body never runs again:
 it answers 202 with that operation's present status. Keep the key when an
-answer was lost and while the operation is pending. Use a new key only after
+answer was lost and while the operation is pending or `OutcomeUnknown`. Use a new key only after
 the operation ended `Rejected` or `Expired`: it did not run, and its
 `errorCode` says why. On an operation that is pending or `OutcomeUnknown`,
 `errorCode` is the failure of the last attempt and may clear.
