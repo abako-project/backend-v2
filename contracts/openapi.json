@@ -6083,7 +6083,7 @@
         }
       },
       "Unauthenticated": {
-        "description": "Missing/expired session or incorrect login credentials.",
+        "description": "No session, or incorrect credentials: invalid_credentials. A session cookie that names no live session, because it ended or the API restarted: session_expired.",
         "content": {
           "application/json": {
             "schema": {
@@ -6091,7 +6091,7 @@
             },
             "example": {
               "code": "invalid_credentials",
-              "message": "Missing/expired session or incorrect login credentials."
+              "message": "No session, or incorrect credentials."
             }
           }
         }
@@ -7820,7 +7820,8 @@
           "accountId",
           "displayName",
           "csrfToken",
-          "isAdmin"
+          "isAdmin",
+          "expiresAt"
         ],
         "properties": {
           "principalId": {
@@ -7837,16 +7838,20 @@
           },
           "isAdmin": {
             "type": "boolean"
+          },
+          "expiresAt": {
+            "$ref": "#/components/schemas/UnixSeconds"
           }
         },
-        "description": "Cookie secret is never returned in JSON. Keep csrfToken private and send it as X-CSRF-Token on authenticated mutations.",
+        "description": "Cookie secret is never returned in JSON. Keep csrfToken private and send it as X-CSRF-Token on authenticated mutations. expiresAt is when the session ends; no request extends it.",
         "examples": [
           {
             "principalId": "0x01010101010101010101010101010101",
             "accountId": "0x0202020202020202020202020202020202020202020202020202020202020202",
             "displayName": "Example user",
             "csrfToken": "example-only-not-a-real-session-token",
-            "isAdmin": false
+            "isAdmin": false,
+            "expiresAt": 1767225600
           }
         ]
       },
