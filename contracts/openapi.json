@@ -6091,7 +6091,7 @@
             },
             "example": {
               "code": "invalid_credentials",
-              "message": "Missing/expired session or incorrect login credentials."
+              "message": "No session, or incorrect credentials."
             }
           }
         }

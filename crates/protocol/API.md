@@ -191,7 +191,7 @@ restart of the API ends every session; a logout ends one, and a password change
 ends the account's other ones. A route that needs a session answers 401
 `session_expired` to a cookie whose session ended, and an open `/api/events`
 stream closes; the user logs in again. When the session ends by time the browser
-drops the cookie with it, so the answer is then 401 `invalid_credentials`, as
+usually drops the cookie with it, so the answer is then 401 `invalid_credentials`, as
 it is without a cookie: compare the time with `expiresAt`. A wrong
 `currentPassword` and a passkey ceremony that was used or has expired answer
 401 `invalid_credentials` too. Secure is enabled outside local HTTP development. Both frontend clients

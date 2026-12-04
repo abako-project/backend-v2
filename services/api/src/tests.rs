@@ -918,19 +918,58 @@ async fn http_auth_cors_csrf_password_and_typed_commands() -> TestResult {
             (StatusCode::UNAUTHORIZED, expected.to_owned())
         );
     }
-    // The session says when it ends, as stored.
-    let response = client
-        .get(format!("{}/api/auth/session", adapter.url))
-        .header(header::COOKIE, &cookie)
-        .send()
-        .await?;
-    let view = response.json::<SessionView>().await?;
+    // A login's answer says when its session ends, as stored, and so does
+    // the session's read.
+    let response = auth::login(
+        &app,
+        LoginRequest {
+            username: "alice".into(),
+            password: "new-independent-password-123".into(),
+        },
+    )
+    .await?;
+    let login_cookie = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .ok_or("missing cookie")?
+        .to_str()?
+        .split(';')
+        .next()
+        .ok_or("missing cookie")?
+        .to_owned();
+    let token = login_cookie
+        .strip_prefix("digesta_session=")
+        .ok_or("missing token")?;
+    let token_hash = crate::state::hash(token.as_bytes()).to_vec();
+    let answered: SessionView =
+        serde_json::from_slice(&axum::body::to_bytes(response.into_body(), usize::MAX).await?)?;
     let stored: i64 = sqlx::query_scalar("SELECT expires_at FROM sessions WHERE token_hash=$1")
-        .bind(user.token_hash.to_vec())
+        .bind(&token_hash)
         .fetch_one(&app.db)
         .await?;
-    assert_eq!(view.expires_at.get(), u64::try_from(stored)?);
-    assert_eq!(view.expires_at, user.view.expires_at);
+    assert_eq!(answered.expires_at.get(), u64::try_from(stored)?);
+    let read = client
+        .get(format!("{}/api/auth/session", adapter.url))
+        .header(header::COOKIE, &login_cookie)
+        .send()
+        .await?
+        .json::<SessionView>()
+        .await?;
+    assert_eq!(read.expires_at, answered.expires_at);
+    // Past its end, the session's cookie is answered session_expired.
+    sqlx::query("UPDATE sessions SET expires_at=0 WHERE token_hash=$1")
+        .bind(&token_hash)
+        .execute(&app.db)
+        .await?;
+    let ended = client
+        .get(format!("{}/api/auth/session", adapter.url))
+        .header(header::COOKIE, &login_cookie)
+        .send()
+        .await?;
+    assert_eq!(
+        code(ended).await?,
+        (StatusCode::UNAUTHORIZED, "session_expired".to_owned())
+    );
     auth::logout(&app, &user).await?;
     assert!(
         auth::authenticate_hash(&app, user.token_hash)
