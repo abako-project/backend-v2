@@ -9,7 +9,7 @@ use axum::{
 use chain_provider::Key;
 use protocol::{
     AccountId32, ChangePasswordRequest, LoginRequest, PrincipalId, RegisterRequest, SessionView,
-    WalletId, WalletLifecycle, WalletView,
+    UnixSeconds, WalletId, WalletLifecycle, WalletView,
 };
 use sqlx::{Row, postgres::PgRow};
 use zeroize::Zeroizing;
@@ -395,7 +395,13 @@ fn view(row: &PgRow) -> Result<SessionView, Error> {
         display_name: row.try_get("display_name")?,
         csrf_token: row.try_get("csrf_token")?,
         is_admin: row.try_get("is_admin")?,
+        expires_at: seconds(row.try_get("expires_at")?)?,
     })
+}
+fn seconds(time: i64) -> Result<UnixSeconds, Error> {
+    Ok(UnixSeconds::new(
+        u64::try_from(time).map_err(|_| Error::Internal)?,
+    ))
 }
 fn cookie(value: &str, secure: bool, seconds: i64) -> Result<HeaderValue, Error> {
     HeaderValue::from_str(&format!(
@@ -488,6 +494,7 @@ async fn create_session_for(
         display_name: row.try_get("display_name")?,
         csrf_token: csrf_token.to_string(),
         is_admin: row.try_get("is_admin")?,
+        expires_at: seconds(time + lifetime)?,
     };
     transaction.commit().await?;
     Ok((
@@ -515,8 +522,8 @@ pub(crate) async fn authenticate(app: &App, headers: &HeaderMap) -> Result<Sessi
     authenticate_hash(app, hash(token.as_bytes())).await
 }
 pub(crate) async fn authenticate_hash(app: &App, token_hash: [u8; 32]) -> Result<Session, Error> {
-    let row = sqlx::query("SELECT p.principal_id, p.account_id, p.wallet_id, p.display_name, p.is_admin, s.csrf_token FROM sessions s JOIN principals p USING(principal_id) WHERE token_hash = $1 AND expires_at > $2")
-        .bind(token_hash.to_vec()).bind(now()?).fetch_optional(&app.db).await?.ok_or(Error::Unauthorized)?;
+    let row = sqlx::query("SELECT p.principal_id, p.account_id, p.wallet_id, p.display_name, p.is_admin, s.csrf_token, s.expires_at FROM sessions s JOIN principals p USING(principal_id) WHERE token_hash = $1 AND expires_at > $2")
+        .bind(token_hash.to_vec()).bind(now()?).fetch_optional(&app.db).await?.ok_or(Error::SessionEnded)?;
     Ok(Session {
         view: view(&row)?,
         wallet: parse(row.try_get("wallet_id")?)?,

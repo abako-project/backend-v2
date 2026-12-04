@@ -766,7 +766,8 @@ def exercise_auxiliary(base, admin_password, api):
     # passkey's login opens a session for the owner, so the owner's deposits
     # and withdrawals are signed by that session or by none.
     api.restart()
-    owner.request("GET", "/api/auth/session", expected=401)
+    ended = owner.request("GET", "/api/auth/session", expected=401)
+    require(ended["code"] == "session_expired", f"a session the restart ended answered {ended}")
     admin.authenticate("/api/auth/login", {"username": "admin", "password": admin_password})
     for actor, username in zip((worker, outsider), usernames[1:]):
         actor.authenticate("/api/auth/login", {"username": username, "password": password})
@@ -873,7 +874,7 @@ def stop_the_provider_mid_command(base, admin_password, api):
                 and receipt["createdEntityId"] == mine[0]["requestId"],
                 "the receipt is not of the request that was made")
     else:
-        require(operation["status"] == "Rejected" and api.logged(b"session_expired"),
+        require(operation["status"] == "Rejected" and operation.get("errorCode") == "session_expired",
                 f"the command was refused for another reason than its ended session: {operation}")
     # The account is not blocked: the next command runs.
     worker.command("POST", "/api/catalog/skill-requests",

@@ -186,14 +186,16 @@ dispute reads are public;
 every other route requires a session.
 
 The cookie is `digesta_session`, HttpOnly, SameSite=Lax, Path=/api. It lasts as
-long as the account's session on the chain, at most 15 minutes. No request
-extends a session, and `SessionView` does not say when it ends. A restart of
-the API ends every session; a logout ends one, and a password change ends the
-account's other ones. A route that needs a session then answers 401
-`invalid_credentials`, an open `/api/events` stream closes, and the user logs
-in again. The same 401 answers a wrong `currentPassword` and a passkey ceremony
-that was used or has expired: ask GET /api/auth/session before taking a 401
-for the session's end. Secure is enabled outside local HTTP development. Both frontend clients
+long as the account's session on the chain, at most 15 minutes, and
+`SessionView.expiresAt` says when it ends. No request extends a session. A
+restart of the API ends every session; a logout ends one, and a password change
+ends the account's other ones. A route that needs a session answers 401
+`session_expired` to a cookie whose session ended, and an open `/api/events`
+stream closes; the user logs in again. When the session ends by time the browser
+usually drops the cookie with it, so the answer is then 401 `invalid_credentials`, as
+it is without a cookie: compare the time with `expiresAt`. A wrong
+`currentPassword` and a passkey ceremony that was used or has expired answer
+401 `invalid_credentials` too. Secure is enabled outside local HTTP development. Both frontend clients
 send `credentials: "include"`. Credentialed cross-origin access requires an exact
 allowed Origin. Separate same-site origins work with this cookie policy; unrelated
 cross-site hosting requires an explicit cookie/TLS decision, not relaxed defaults.
@@ -245,8 +247,9 @@ the operation ended `Rejected` or `Expired`: it did not run, and its
 
 | `errorCode` | Status | Why |
 |---|---|---|
-| `signing_rejected` | `Rejected` | The account had no session when the call was to be signed: the session ended, or the API restarted. Log in again first |
-| `provider_rejected` | `Rejected` | The call was refused when it was sent, for example because the account's session had ended by then or the API had restarted |
+| `session_expired` | `Rejected` | The account's session had ended when the call was to be signed or sent: it expired, or the API restarted. Log in again, then send the request again with a new key |
+| `provider_rejected` | `Rejected` | The call was refused when it was sent, for another reason than an ended session: for example, sent again after a restart once it had expired |
+| `signing_rejected` | `Rejected` | The call was not signed, for another reason than an ended session. The API does not give it today |
 | `expired` | `Expired` | Its turn did not come within five minutes of the 202, for example behind an earlier operation that had not settled. It shows `Expired` once its turn comes |
 | `skill_name_exists` | `Rejected` | The catalog already has a skill of that name |
 | `provider_instance_changed` | `Rejected` | The marketplace's data was replaced after the request. After a submission the status is `OutcomeUnknown` instead |

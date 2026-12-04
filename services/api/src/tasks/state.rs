@@ -36,7 +36,7 @@ pub(crate) async fn initialize_empty(app: &App) -> Result<(), Error> {
     {
         return Err(Error::Conflict("task_state_missing"));
     }
-    let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM operations WHERE status NOT IN ('Finalized','Rejected','Expired') OR task_operation OR task_project_id IS NOT NULL OR (possibly_submitted AND status IN ('Rejected','Expired') AND NOT(status='Rejected' AND error_code IS NOT DISTINCT FROM 'provider_rejected'))) OR EXISTS(SELECT 1 FROM task_freezes)")
+    let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM operations WHERE status NOT IN ('Finalized','Rejected','Expired') OR task_operation OR task_project_id IS NOT NULL OR (possibly_submitted AND status IN ('Rejected','Expired') AND NOT(status='Rejected' AND COALESCE(error_code,'') IN ('provider_rejected','session_expired')))) OR EXISTS(SELECT 1 FROM task_freezes)")
         .fetch_one(&mut *tx).await?;
     if pending {
         return Err(Error::Conflict("task_state_missing"));

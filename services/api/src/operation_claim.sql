@@ -39,7 +39,7 @@ AND NOT EXISTS (
               AND o.task_project_id IS NOT NULL AND previous.task_project_id=o.task_project_id AND previous.provider_instance_id=o.provider_instance_id)
           OR (o.task_project_id IS NOT NULL AND previous.task_project_id=o.task_project_id
               AND previous.provider_instance_id=o.provider_instance_id AND previous.possibly_submitted
-              AND (previous.status='Expired' OR (previous.status='Rejected' AND previous.error_code IS DISTINCT FROM 'provider_rejected')))
+              AND (previous.status='Expired' OR (previous.status='Rejected' AND COALESCE(previous.error_code,'') NOT IN ('provider_rejected','session_expired'))))
           OR EXISTS (SELECT 1 FROM task_freezes hold WHERE hold.operation_id=previous.operation_id AND hold.state='Pending')
       )
       AND NOT EXISTS (SELECT 1 FROM suspended_tasks s WHERE s.operation_id=previous.operation_id)

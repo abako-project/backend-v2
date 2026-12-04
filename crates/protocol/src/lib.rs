@@ -927,7 +927,7 @@ redacted_dto!(/// Credentials must never be logged or derive wallet secrets.
 redacted_dto!(/// Password replacement changes credentials, not account or wallet identity.
     ChangePasswordRequest { current_password: String, new_password: String });
 redacted_dto!(/// Current session information; cookie is `HttpOnly`, CSRF token is client-visible.
-    SessionView { principal_id: PrincipalId, account_id: AccountId32, display_name: String, csrf_token: String, is_admin: bool });
+    SessionView { principal_id: PrincipalId, account_id: AccountId32, display_name: String, csrf_token: String, is_admin: bool, expires_at: UnixSeconds });
 
 dto!(/// Editable role/skill seed entry; protected entries expose their restriction.
     CatalogEntry { id: u32, name: String, fixed: bool });

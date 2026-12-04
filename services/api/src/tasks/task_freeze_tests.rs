@@ -641,6 +641,44 @@ async fn task_freeze_explicit_first_http_rejection_releases_despite_submission_m
 }
 
 #[tokio::test]
+async fn task_freeze_refused_for_an_ended_session_releases_despite_submission_marker() -> TestResult
+{
+    let c = Cohort::new(true).await?;
+    let task = c.queue(&c.owner, c.create()).await?;
+    let id = freeze(&c, &c.owner, c.project.project_id).await?;
+    provider_step(&c).await?;
+    provider_step(&c).await?;
+    {
+        let mut fake = c.fake.lock().await;
+        fake.rejection_status = Some(StatusCode::BAD_REQUEST);
+        fake.refusal_code = Some("session_expired");
+    }
+    provider_step(&c).await?;
+    let view = operations::read(&c.app, &c.owner, id).await?;
+    assert_eq!(view.status, ProviderOperationStatus::Rejected);
+    assert_eq!(view.error_code.as_deref(), Some("session_expired"));
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT possibly_submitted FROM operations WHERE operation_id=$1"
+        )
+        .bind(id.to_string())
+        .fetch_one(&c.app.db)
+        .await?
+    );
+    assert_eq!(state(&c, id).await?.0, "Released");
+    // The project's queue goes on.
+    {
+        let mut fake = c.fake.lock().await;
+        fake.rejection_status = None;
+        fake.refusal_code = None;
+    }
+    let completed = finish_provider(&c, task, &c.owner).await?;
+    assert_eq!(outcome(&completed)?, &ExecutionOutcome::Success);
+    c.internal.finish().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn task_freeze_stale_submission_lease_cannot_overwrite_confirmed_hold() -> TestResult {
     let c = Cohort::new(true).await?;
     c.queue(&c.owner, c.create()).await?;
