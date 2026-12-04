@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Exercise the REST API on a fork of Kreivo, with a disposable PostgreSQL.
 
-Run after building the api, with a snapshot of Kreivo (see ci/README.md). A
-release build (`--binaries target/release`) runs the fork much faster.
-PostgreSQL binaries (`initdb`, `pg_ctl`, `psql`) are required; no Docker or
-real tokens are used.
+Run after building the api and its `soft_passkey` example, with a snapshot of
+Kreivo (see ci/README.md). A release build (`--binaries target/release`) runs
+the fork much faster. PostgreSQL binaries (`initdb`, `pg_ctl`, `psql`) are
+required; no Docker or real tokens are used.
 """
 
 import argparse
@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import select
 import subprocess
 import tempfile
 import time
@@ -27,6 +28,9 @@ from test_postgres import available_port, temporary_postgres
 
 ROOT = Path(__file__).resolve().parents[1]
 ORIGINS = ("http://localhost:8088", "http://localhost:5173")
+# The page that passkeys belong to: the API is started with it, and the
+# software passkey answers as that page's browser.
+PASSKEY_ORIGIN, PASSKEY_HOST = ORIGINS[0], "localhost"
 
 
 def require(condition, message):
@@ -141,6 +145,32 @@ def stop_process(process):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
+
+
+class SoftPasskey:
+    """A passkey in software: the `soft_passkey` example of the api, which holds it while it runs."""
+
+    def __init__(self, stack, binaries):
+        helper = binaries / "examples/soft_passkey"
+        require(helper.is_file(), f"{helper} is missing: `cargo test -p api --no-run`, with the "
+                "profile of the api, builds it (see ci/README.md)")
+        self.process = subprocess.Popen([str(helper)], stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        stack.callback(stop_process, self.process)
+
+    def answer(self, ceremony, options):
+        """What the passkey answers to the options of a `create` or of a `get`."""
+        request = {"origin": PASSKEY_ORIGIN, ceremony: options}
+        self.process.stdin.write(json.dumps(request).encode() + b"\n")
+        self.process.stdin.flush()
+        ready, _, _ = select.select([self.process.stdout], [], [], 30)
+        require(ready, f"the software passkey did not answer the {ceremony} options")
+        line = self.process.stdout.readline()
+        require(line.endswith(b"\n"), "the software passkey exited")
+        answer = json.loads(line)
+        # Its answer and its error text stay out of the output, as request bodies do.
+        require("error" not in answer, f"the software passkey refused the {ceremony} options")
+        return answer
 
 
 def exercise_project_brief(client, coordinator, worker, outsider, project_path):
@@ -562,6 +592,44 @@ def exercise_profiles_passkeys(base, owner, outsider, password):
     anonymous.request("GET", "/api/auth/session", expected=401)
 
 
+def log_in_with_a_passkey(base, api, owner, username, password):
+    """The owner adds a passkey and logs in with it: the client of that login, and the passkey's ID."""
+    passkey = SoftPasskey(api.stack, api.binaries)
+    registration = owner.request("POST", "/api/auth/passkeys/register/options",
+                                 {"currentPassword": password})
+    owner.request("POST", "/api/auth/passkeys/register/verify", {
+        "ceremonyId": registration["ceremonyId"],
+        "credential": passkey.answer("create", registration["options"]),
+    }, 201)
+    listed = owner.request("GET", "/api/auth/passkeys")
+    require(len(listed) == 1, "the account does not list the passkey it added")
+    # Nothing of the account's reaches the chain between a login's options
+    # and its answer.
+    visitor = Client(base)
+    login = visitor.request("POST", "/api/auth/passkeys/login/options", {"username": username})
+    proof = {"ceremonyId": login["ceremonyId"],
+             "credential": passkey.answer("get", login["options"])}
+    visitor.session = visitor.request("POST", "/api/auth/passkeys/login/verify", proof)
+    require(visitor.session["accountId"] == owner.session["accountId"]
+            and visitor.session["principalId"] == owner.session["principalId"]
+            and visitor.session["csrfToken"] != owner.session["csrfToken"],
+            "the passkey did not open a session of its own for the owner's account")
+    # A ceremony is used once.
+    Client(base).request("POST", "/api/auth/passkeys/login/verify", proof, 401)
+    require(visitor.request("GET", "/api/auth/session")["accountId"] == owner.session["accountId"],
+            "the passkey's session does not answer")
+    return visitor, listed[0]["id"]
+
+
+def remove_the_passkey(base, owner, username, password, passkey_id):
+    """Removed with the password, the passkey no longer logs in."""
+    path = "/api/auth/passkeys/" + passkey_id + "/remove"
+    owner.request("POST", path, {"currentPassword": "incorrect-password"}, 401)
+    owner.request("POST", path, {"currentPassword": password}, 204)
+    require(owner.request("GET", "/api/auth/passkeys") == [], "the removed passkey is still listed")
+    Client(base).request("POST", "/api/auth/passkeys/login/options", {"username": username}, 401)
+
+
 def exercise_bramp(base, admin, owner, outsider):
     initial = int(owner.request("GET", "/api/balance")["available"])
     deposit = owner.command("POST", "/api/bramp/deposits", {"amount": "25"})
@@ -653,8 +721,8 @@ def exercise_catalog(admin, worker, outsider):
             "normalized duplicate created a second global skill")
 
 
-def exercise_auxiliary(base, admin_password, _api):
-    """Typed REST checks beyond the original project and dispute paths."""
+def exercise_auxiliary(base, admin_password, api):
+    """Typed REST checks beyond the original project and dispute paths, some of them after a passkey login."""
     visitor = Client(base)
     profile = visitor.request("GET", "/api/platform")
     expected = json.loads((ROOT / "services/api/src/platform/default.json").read_text())
@@ -666,13 +734,16 @@ def exercise_auxiliary(base, admin_password, _api):
     admin.authenticate("/api/auth/login", {"username": "admin", "password": admin_password})
     password = secrets.token_urlsafe(24)
     owner, worker, outsider = (Client(base) for _ in range(3))
-    for actor in (owner, worker, outsider):
+    usernames = ["aux" + secrets.token_hex(8) for _ in range(3)]
+    for actor, username in zip((owner, worker, outsider), usernames):
         actor.authenticate("/api/auth/register", {
-            "username": "aux" + secrets.token_hex(8), "password": password,
-            "displayName": "Auxiliary flow",
+            "username": username, "password": password, "displayName": "Auxiliary flow",
         })
     exercise_profiles_passkeys(base, owner, outsider, password)
-    exercise_bramp(base, admin, owner, outsider)
+    # The owner's deposits and withdrawals run in the session a passkey opened.
+    with_passkey, passkey_id = log_in_with_a_passkey(base, api, owner, usernames[0], password)
+    exercise_bramp(base, admin, with_passkey, outsider)
+    remove_the_passkey(base, owner, usernames[0], password, passkey_id)
     exercise_catalog(admin, worker, outsider)
 
 
@@ -823,6 +894,7 @@ def run_on_fork(binaries, snapshot, scenario=exercise):
             "KREIVO_CONTRACTS_DIR": str(ROOT / "bundles"),
             "DERIVATION_SECRET_FILE": str(directory / "derivation-secret"),
             "ALLOWED_ORIGINS": ",".join(ORIGINS), "COOKIE_SECURE": "false",
+            "WEBAUTHN_RP_ID": PASSKEY_HOST, "WEBAUTHN_ORIGIN": PASSKEY_ORIGIN,
             "ENABLE_MOCK_FUNDING": "true",
             "BOOTSTRAP_ADMIN_USERNAME": "admin",
             "BOOTSTRAP_ADMIN_PASSWORD_FILE": str(directory / "bootstrap-admin-password"),

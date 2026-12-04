@@ -47,10 +47,13 @@ bash scripts/verify.sh fork
 the `catch_up` example of `kreivo`, so that each fork it starts does not.
 Then it runs the fork tests of `kreivo`, `chain-provider` and `api`, and the
 end-to-end scenarios, among them the seeding of the development actors
-(`scripts/seed-dev-users.py`) and a command whose save fails, after which
-the API exits and the scenario starts it again, twice: as they are, and with
-`KREIVO_COMMUNITY=4242`, where every account is in a community whose usage
-subscription pays its fees.
+(`scripts/seed-dev-users.py`), a login with a passkey, and a command whose
+save fails, after which the API exits and the scenario starts it again,
+twice: as they are, and with `KREIVO_COMMUNITY=4242`, where every account is
+in a community whose usage subscription pays its fees.
+The passkey is a software one, the `soft_passkey` example of `api`: Cargo
+builds a package's examples with its tests, so the fork tests of `api` leave
+it beside the API, under `examples/`.
 The checks build in release mode: the fork runs Kreivo's runtime in an
 interpreter.
 
@@ -65,10 +68,12 @@ change the tag, file name and digest in `verify.yml`, and the tag and file
 name above, in `infra/README.md` and in
 `docs/operations/digesta-backend-preview.md`.
 
-To run only the end-to-end scenarios after building:
+To run only the end-to-end scenarios after building the API and, with its
+tests, the software passkey:
 
 ```sh
 cargo build -p api --release --locked
+cargo test -p api --release --locked --no-run
 python3 scripts/poc-e2e.py --binaries target/release --kreivo-snapshot "$KREIVO_FORK_SNAPSHOT"
 ```
 
