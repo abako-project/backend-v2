@@ -77,7 +77,7 @@ adapter, but clients needing retry safety should always supply one.
 | POST /api/auth/passkeys/register/verify | Ceremony ID and credential | 201 after challenge verification |
 | GET /api/auth/passkeys | — | Own credential references |
 | POST /api/auth/passkeys/{credentialId}/remove | `{"currentPassword":"..."}` | 204 after reauthentication |
-| POST /api/auth/passkeys/login/options | `{"username":"..."}` | WebAuthn request options and a ceremony ID, for the passkey registered last; 401 for an unknown username and for an account without a passkey |
+| POST /api/auth/passkeys/login/options | `{"username":"..."}` | WebAuthn request options and a ceremony ID; `allowCredentials` lists every passkey of the account, and any of them may answer; 401 for an unknown username and for an account without a passkey |
 | POST /api/auth/passkeys/login/verify | Ceremony ID and assertion | 200 SessionView |
 | GET /api/profiles/me | — | Own full ProfilesView from adapter PostgreSQL |
 | PUT /api/profiles/me | Tagged `{"section":"client","profile":{...}}` or `section: "worker"` | Replace only that descriptive profile section; returns full ProfilesView |
@@ -152,7 +152,8 @@ PostgreSQL updates and return directly, not a signed provider operation. Bramp
 and skill-request mutations use the signed 202 operation flow. A passkey is a
 device of the user's account on the chain, added and removed with the password:
 its routes answer directly, not through a 202 operation. A login with a passkey
-starts at `login/options` with the username and uses the passkey registered last.
+starts at `login/options` with the username, and any of the account's passkeys
+may answer it.
 
 Planning and proposal read models expose a provider-owned `revision`. Acceptance
 bodies are `{"expectedRevision":7}`: planning accept and accept-delivery use the

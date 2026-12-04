@@ -602,6 +602,7 @@ def exercise_profiles_passkeys(base, owner, outsider, password):
 
 def add_a_passkey(api, owner, password):
     """The owner adds a passkey with the password: the passkey and its ID."""
+    before = {listed["id"] for listed in owner.request("GET", "/api/auth/passkeys")}
     passkey = SoftPasskey(api.stack, api.binaries)
     registration = owner.request("POST", "/api/auth/passkeys/register/options",
                                  {"currentPassword": password})
@@ -609,9 +610,11 @@ def add_a_passkey(api, owner, password):
         "ceremonyId": registration["ceremonyId"],
         "credential": passkey.answer("create", registration["options"]),
     }, 201, timeout=DEVICE_SECONDS)
-    listed = owner.request("GET", "/api/auth/passkeys")
-    require(len(listed) == 1, "the account does not list the passkey it added")
-    return passkey, listed[0]["id"]
+    listed = [listed["id"] for listed in owner.request("GET", "/api/auth/passkeys")]
+    added = [passkey_id for passkey_id in listed if passkey_id not in before]
+    require(len(listed) == len(before) + 1 and len(added) == 1,
+            "the account does not list the passkey it added")
+    return passkey, added[0]
 
 
 def log_in_with_the_passkey(base, passkey, username, owner):
@@ -635,12 +638,15 @@ def log_in_with_the_passkey(base, passkey, username, owner):
 
 
 def remove_the_passkey(base, owner, username, password, passkey_id):
-    """Removed with the password, the passkey no longer logs in."""
+    """Removed with the password, the passkey is no longer listed; without
+    another, the account has no passkey login."""
     path = "/api/auth/passkeys/" + passkey_id + "/remove"
     owner.request("POST", path, {"currentPassword": "incorrect-password"}, 401)
     owner.request("POST", path, {"currentPassword": password}, 204, timeout=DEVICE_SECONDS)
-    require(owner.request("GET", "/api/auth/passkeys") == [], "the removed passkey is still listed")
-    Client(base).request("POST", "/api/auth/passkeys/login/options", {"username": username}, 401)
+    remaining = [listed["id"] for listed in owner.request("GET", "/api/auth/passkeys")]
+    require(passkey_id not in remaining, "the removed passkey is still listed")
+    if not remaining:
+        Client(base).request("POST", "/api/auth/passkeys/login/options", {"username": username}, 401)
 
 
 def exercise_bramp(base, admin, owner, outsider):
@@ -754,6 +760,8 @@ def exercise_auxiliary(base, admin_password, api):
         })
     exercise_profiles_passkeys(base, owner, outsider, password)
     passkey, passkey_id = add_a_passkey(api, owner, password)
+    # Any of the account's passkeys logs in: the older one does below.
+    newer, newer_id = add_a_passkey(api, owner, password)
     # A restart ends every session and their keys are gone: after it only the
     # passkey's login opens a session for the owner, so the owner's deposits
     # and withdrawals are signed by that session or by none.
@@ -767,6 +775,8 @@ def exercise_auxiliary(base, admin_password, api):
     owner.authenticate("/api/auth/login", {"username": usernames[0], "password": password})
     # The passkey logs in beside a session of the password's too.
     log_in_with_the_passkey(base, passkey, usernames[0], owner.session)
+    log_in_with_the_passkey(base, newer, usernames[0], owner.session)
+    remove_the_passkey(base, owner, usernames[0], password, newer_id)
     remove_the_passkey(base, owner, usernames[0], password, passkey_id)
     exercise_catalog(admin, worker, outsider)
 

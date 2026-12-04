@@ -459,22 +459,23 @@ pub(super) async fn login_options(
     principal: PrincipalId,
     username: &str,
 ) -> Result<CeremonyOptions<RequestChallengeResponse>, Error> {
-    // The transaction that opens the session names its device, so a login is
-    // for one passkey: the one registered last.
-    let credential_id = credential_ids(app, principal)
-        .await?
-        .into_iter()
-        .next()
-        .ok_or(Error::Unauthorized)?;
+    // Any of the account's passkeys may answer: the challenge does not name
+    // a device, and the login is bound to the one that answers.
+    let credential_ids = credential_ids(app, principal).await?;
+    let newest = credential_ids.first().ok_or(Error::Unauthorized)?;
     let login = chain
-        .passkey_login(username, passkey_device(&credential_id))
+        .passkey_login(username, passkey_device(newest))
         .await
         .map_err(chain_error)?;
+    let allowed: Vec<_> = credential_ids
+        .iter()
+        .map(|id| json!({"type": "public-key", "id": URL_SAFE_NO_PAD.encode(id)}))
+        .collect();
     let options = serde_json::from_value(json!({"publicKey": {
         "challenge": URL_SAFE_NO_PAD.encode(login.challenge()),
         "timeout": CEREMONY_SECONDS * 1000,
         "rpId": relying_party().id,
-        "allowCredentials": [{"type": "public-key", "id": URL_SAFE_NO_PAD.encode(&credential_id)}],
+        "allowCredentials": allowed,
         "userVerification": "required",
     }}))?;
     let ceremony_id = begin(
@@ -508,6 +509,12 @@ pub(super) async fn login_verify(
         signature: request.credential.response.signature.to_vec(),
     };
     let answer = assertion(&asserted, &login.challenge(), &relying_party()).map_err(chain_error)?;
+    // The passkey that answered, which must be one of the account's.
+    let answered = request.credential.raw_id.to_vec();
+    if !credential_ids(app, principal).await?.contains(&answered) {
+        return Err(Error::Unauthorized);
+    }
+    let login = login.with_device(passkey_device(&answered));
     let (account, _) = chain
         .open_passkey_session(login, answer)
         .await

@@ -4133,7 +4133,7 @@
           "Authentication"
         ],
         "summary": "Start passkey login by username",
-        "description": "Uses the same case-insensitive username as password login. No existing session, email or password is required. The challenge is single-use and expires after five minutes. Unknown usernames and accounts without a passkey return the same authentication error.",
+        "description": "Uses the same case-insensitive username as password login. No existing session, email or password is required. The challenge is single-use and expires after five minutes. allowCredentials lists every passkey of the account, and any of them may answer. Unknown usernames and accounts without a passkey return the same authentication error.",
         "security": [],
         "requestBody": {
           "required": true,

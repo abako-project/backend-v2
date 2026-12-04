@@ -88,6 +88,16 @@ impl PasskeyLogin {
     pub fn challenge(&self) -> [u8; 32] {
         self.request.challenge
     }
+
+    /// The same login, answered by the passkey `device` of the same
+    /// account: any of the account's passkeys may answer the challenge.
+    #[must_use]
+    pub fn with_device(self, device: Account) -> Self {
+        Self {
+            request: self.request.with_device(device),
+            key: self.key,
+        }
+    }
 }
 
 /// How the provider is set up.
